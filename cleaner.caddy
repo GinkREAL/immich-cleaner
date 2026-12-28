@@ -20,6 +20,7 @@ handle_path /tools/cleaner/* {
 
 	# The only way the page can remove photos. Caddy writes the request body itself, always with force: false,
 	# so this can only ever move photos to Immich's trash. The pattern allows a list of quoted IDs and nothing else.
+	# The outer braces are escaped twice: import uses up one, and Caddy before 2.11.5 needs the other to not see a placeholder.
 	# Immich checks the sign-in, as it does for every request.
 	@trash {
 		method DELETE
@@ -28,7 +29,7 @@ handle_path /tools/cleaner/* {
 	}
 	handle @trash {
 		request_body {
-			set `{"ids":[{http.regexp.ids.0}],"force":false}`
+			set `\\{"ids":[{http.regexp.ids.0}],"force":false\\}`
 		}
 		rewrite * /api/assets
 		reverse_proxy {args[0]} {

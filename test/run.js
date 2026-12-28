@@ -22,21 +22,22 @@ function svg({ g, j }) {
 function fakeImmich(st) {
   return (q, r) => { let body = ''; q.on('data', d => body += d).on('end', () => {
     const url = new URL(q.url, 'http://x'), p = url.pathname, send = (code, d) => { r.writeHead(code, { 'Content-Type':'application/json' }); r.end(d === undefined ? '' : JSON.stringify(d)); };
-    st.calls.push({ m:q.method, p, body, h:q.headers });
+    st.calls.push({ m:q.method, p, body, h:q.headers, search:url.search });
     if (p === '/icon.svg') { r.setHeader('Content-Type', 'image/svg+xml'); return r.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" fill="#4250af"/></svg>'); }
     if (!p.startsWith('/api/')) { r.setHeader('Content-Type', 'text/html'); return r.end('<title>Immich</title>'); }
     if (st.down) return send(502, { message:'down' });
     if (q.headers['x-immich-share-key'] || url.searchParams.has('key')) return send(p === '/api/users/me' ? 403 : 200, { message:'Forbidden' });
     if (!st.signedIn || (!/immich_access_token=good/.test(q.headers.cookie || '') && q.headers['x-api-key'] !== 'good')) return send(401, { message:'Authentication required' });
     if (p === '/api/users/me') return send(200, { id:st.user, name:'Alex Sample', email:'alex@example.com' });
+    if (p === '/api/server/features' && st.noCheck) return r.destroy();
     if (p === '/api/server/features') return send(200, { trash:st.trash });
     if (p === '/api/albums' && q.method === 'GET') return send(200, [{ id:uid(5000), albumName:'Beach & <i>sun</i>', assetCount:PHOTOS.length }]);
-    if (p === '/api/duplicates' && q.method === 'GET') return send(200, []);
-    if (p === '/api/search/metadata') { const { page } = JSON.parse(body); return send(200, { assets:{ items:PHOTOS.slice((page - 1) * 20, page * 20).map(a => ({ ...a, isTrashed:st.gone.has(a.id) })), nextPage:page * 20 < PHOTOS.length ? String(page + 1) : null } }); }
+    if (p === '/api/duplicates' && q.method === 'GET') return send(200, st.dups);
+    if (p === '/api/search/metadata') { const { page } = JSON.parse(body); return setTimeout(send, st.wait, 200, { assets:{ items:PHOTOS.slice((page - 1) * 20, page * 20).map(a => ({ ...a, isTrashed:st.gone.has(a.id), isFavorite:a.isFavorite || st.fav.has(a.id) })), nextPage:page * 20 < PHOTOS.length ? String(page + 1) : null } }); }
     const m = p.match(/^\/api\/assets\/(.+)\/thumbnail$/);
     if (m) { if (st.bad.has(m[1]) && url.searchParams.get('size') === 'preview') return send(404, {}); if (url.searchParams.get('edited') !== 'true') return send(400, {}); r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(PHOTOS.find(a => a.id === m[1]))); }
-    if (p === '/api/assets' && q.method === 'DELETE') { (JSON.parse(body).ids || []).forEach(i => st.gone.add(i)); return st.cut ? r.destroy() : send(204); }
-    if (p === '/api/trash/restore/assets') { JSON.parse(body).ids.forEach(i => st.gone.delete(i)); return send(200, { count:1 }); }
+    if (p === '/api/assets' && q.method === 'DELETE') { let ids; try { ({ ids } = JSON.parse(body)); } catch { return send(400, { message:'Invalid JSON' }); } if ((ids ||= []).some(i => st.lost.has(i))) return send(400, { message:'Not found or no asset.delete access' }); ids.forEach(i => st.gone.add(i)); return st.cut ? r.destroy() : setTimeout(send, st.wait, 204); }
+    if (p === '/api/trash/restore/assets') { if (st.lost.size) return send(400, { message:'Not found or no asset.delete access' }); JSON.parse(body).ids.forEach(i => st.gone.delete(i)); return send(200, { count:1 }); }
     send(404, { message:'nope' });
   }); };
 }
@@ -44,7 +45,7 @@ function fakeModel(st, origin) {
   return (q, r) => { let body = ''; q.on('data', d => body += d).on('end', async () => {
     if (st.cors) { r.setHeader('Access-Control-Allow-Origin', origin); r.setHeader('Access-Control-Allow-Headers', 'content-type'); }
     if (q.method === 'OPTIONS') { r.statusCode = 204; return r.end(); }
-    if (q.url === '/v1/models') return r.end('{"data":[{"id":"sample-vision"}]}');
+    if (q.url === '/v1/models') return st.modelOff ? r.destroy() : r.end('{"data":[{"id":"sample-vision"},{"id":"other-vision"}]}');
     const d = JSON.parse(body), pics = d.messages[0].content.filter(c => c.type === 'image_url'); st.asked.push({ n:pics.length, turns:d.messages.length, body, cookie:q.headers.cookie });
     if (st.plain && d.response_format) { r.statusCode = 400; return r.end('{"error":{"message":"response_format is not supported"}}'); }
     if (st.asked.length === st.signOutAt) st.signedIn = false;
@@ -52,24 +53,24 @@ function fakeModel(st, origin) {
     for (const w of 'Comparing the faces in each photo. Photo 1 has open eyes and good focus.'.split(' ')) { s({ delta:{ reasoning_content:w + ' ' } }); await sleep(st.slow || 1); }
     let photos = pics.map((_, i) => ({ number:i + 1, reason:['Eyes open, sharp and well framed', 'Eyes closed, and <b>sharper</b> photos exist', 'Soft focus on the face'][i % 3], keep:i === 0 }));
     if (st.wrongOnce) { st.wrongOnce = false; photos = photos.slice(1); }
-    const t = JSON.stringify({ photos, sure:pics.length !== 5 }); s({ delta:{ content:t.slice(0, 20) } }); s({ delta:{ content:t.slice(20) }, finish_reason:'stop' }); r.end('data: [DONE]\n\n');
+    const t = (st.think ? '<think>I should answer {"photos":[]}</think>' : '') + JSON.stringify({ photos, sure:pics.length !== 5 }); s({ delta:{ content:t.slice(0, 20) } }); s({ delta:{ content:t.slice(20) }, finish_reason:'stop' }); r.end('data: [DONE]\n\n');
   }); };
 }
 
 /* ---------- each test gets its own Immich, model, Caddy and browser context ---------- */
-let port = 9200, browser, bad = 0;
+let port = 9200, browser, bad = 0; process.setMaxListeners(30);
 async function world(name, opt, body) {
   const [web, im, ll] = [port++, port++, port++], origin = `http://immich.localhost:${web}`, checks = [];
-  const st = { signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), ...opt };
+  const st = { signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), fav:new Set(), lost:new Set(), dups:[], wait:0, ...opt };
   const a = http.createServer(fakeImmich(st)).listen(im), b = http.createServer(fakeModel(st, origin)).listen(ll);
   const conf = path.join(os.tmpdir(), `similar-${web}.caddy`);
   fs.writeFileSync(conf, `{\n\tadmin off\n\tauto_https off\n}\n${origin} {\n\timport ${ROOT}/cleaner.caddy 127.0.0.1:${im} ${ROOT}\n\treverse_proxy 127.0.0.1:${im}\n}\n`);
   const caddy = spawn(process.env.CADDY || 'caddy', ['run', '--adapter', 'caddyfile', '--config', conf], { stdio:'ignore' }); process.on('exit', () => caddy.kill());
   const ctx = await browser.newContext({ viewport:{ width:1400, height:1000 }, colorScheme:opt.dark ? 'dark' : 'light', deviceScaleFactor:process.env.SHOTS ? 2 : 1 });
   await ctx.addCookies([{ name:'immich_access_token', value:'good', url:origin, httpOnly:true, sameSite:'Lax' }]);
-  const page = await ctx.newPage(), errors = []; page.on('pageerror', e => errors.push(e.message));
+  const page = await ctx.newPage(), errors = [], asked = []; page.on('dialog', d => { asked.push(d.type()); d.accept(); }); page.on('pageerror', e => errors.push(e.message));
   const ck = (what, got, want = true) => { const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) bad++; checks.push(`  ${ok ? 'ok  ' : 'FAIL'} ${what}${ok ? '' : ` got ${JSON.stringify(got)}, wanted ${JSON.stringify(want)}`}`); };
-  const w = { st, page, ck, origin, ll, shot:n => process.env.SHOTS && page.screenshot({ path:path.join(process.env.SHOTS, n + '.png') }),
+  const w = { st, page, ck, origin, ll, asked, shot:n => process.env.SHOTS && page.screenshot({ path:path.join(process.env.SHOTS, n + '.png') }),
     until:async (f, ms = 20000) => { for (const end = Date.now() + ms; ; await sleep(40)) { if (await page.evaluate(f).catch(() => false)) return; if (Date.now() > end) throw new Error('waited too long for ' + f); } },
     req:(m, p, headers = {}, data) => new Promise((res, rej) => { const r = http.request({ host:'127.0.0.1', port:web, method:m, path:p, headers:{ Host:`immich.localhost:${web}`, ...(data ? { 'Content-Length':data.length } : {}), ...headers } }, x => { let t = ''; x.on('data', d => t += d).on('end', () => res({ code:x.statusCode, text:t, h:x.headers })); }); r.on('error', rej); r.end(data); }),
     open:async () => { await page.goto(origin + TOOL + '/'); await w.until('!document.getElementById("album").disabled'); },
@@ -150,12 +151,47 @@ const TESTS = {
     st.trash = true; st.cut = true; await page.click('#set-1 .danger'); await until('!S.trashing && S.undo.length'); ck('no answer: still undoable', st.gone.size, 2); st.cut = false; await page.click('#undo'); await until('!S.undo.length && !S.trashing'); ck('undone', st.gone.size, 0);
     await page.setViewportSize({ width:390, height:800 }); await page.evaluate('document.getElementById("toasts").replaceChildren()'); await shot('9-phone'); ck('no sideways scrolling', await page.evaluate('document.documentElement.scrollWidth <= 390 && document.getElementById("scroll").scrollWidth <= document.getElementById("scroll").clientWidth'));
   }],
-  'signed out halfway': [{ signOutAt:3 }, async ({ st, page, open, find, model, until, ck, removed }) => {
+  'signed out halfway': [{ signOutAt:3 }, async ({ st, page, open, find, model, until, ck, removed, asked }) => {
     await open(); await model(); await until('S.model'); await find(); await page.click('#start'); await until('S.running'); await until('!S.running');
     ck('finished sets are kept, the rest wait', await page.evaluate('S.sets.map(s => s.status)'), ['done', 'done', 'done', 'waiting', 'waiting']); ck('says so, with a link', [/signed out/.test(await page.innerText('#alertText')), await page.isVisible('#alertLink')], [true, true]);
     await page.evaluate('warn("")'); await page.click('#trashAll'); await page.click('#askYes'); await until('!S.trashing && !document.getElementById("alert").hidden'); ck('nothing trashed', removed().length, 0);
     st.signedIn = true; await page.click('#start'); await until('S.running'); await until('!S.running'); ck('carries on after signing in', await page.evaluate('S.sets.every(s => s.status === "done")'));
-    st.user = OTHER; await page.click('#trashAll'); await page.click('#askYes'); await page.waitForNavigation({ timeout:5000 }).catch(() => {}); await until('S.me'); ck('someone else signs in: starts afresh, nothing trashed', [await page.evaluate('S.sets.length'), removed().length], [0, 0]);
+    st.user = OTHER; await page.click('#trashAll'); await page.click('#askYes'); await page.waitForNavigation({ timeout:5000 }).catch(() => {}); await until('S.me'); ck('someone else signs in: starts afresh, nothing trashed', [await page.evaluate('S.sets.length'), removed().length], [0, 0]); ck('and without a question', asked, []);
+  }],
+  'trash and undo, the hard cases': [{}, async ({ st, page, open, find, until, ck, removed }) => {
+    const text = () => page.innerText('#alertText'), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .pick`), idle = () => until('!S.trashing && !S.finding');
+    await open(); await find(); await flip(1, 2); await flip(2, 1); await flip(4, 3); await flip(5, 3);
+    await page.click('#set-1 .danger'); await until('S.undo.length === 1 && !S.trashing'); await page.click('#set-2 .danger'); await until('S.undo.length === 2 && !S.trashing');
+    await page.click('.toast:nth-child(1) button'); await until('S.undo.length === 1 && !S.trashing'); ck('Undo on a message is about that message', [...st.gone], [uid(4)]);
+    await page.selectOption('#album', { index:1 }); await page.click('#find'); await idle(); await page.click('#undo'); await until('!S.undo.length && !S.trashing'); ck('Undo survives a new search', st.gone.size, 0);
+    await page.click('#find'); await idle(); ck('and the choices are still there', await page.evaluate('S.sets.map(s => out(s).length)'), [1, 0, 0, 1, 1]);
+    await page.evaluate('window.kept5 = document.getElementById("set-5"); document.getElementById("set-4").scrollIntoView()'); const top = () => page.evaluate('document.getElementById("set-4").getBoundingClientRect().top');
+    st.wait = 300; await page.click('#set-4 .danger'); await until('S.trashing'); const y = await top(); await page.evaluate('keepAll(S.sets[3]); flip(S.sets[3], S.sets[3].photos[0])'); ck('no changes while it is on its way', await page.evaluate('[out(S.sets[3]).length, document.getElementById("sets").inert]'), [1, true]); await idle(); st.wait = 0;
+    ck('the list stays put', [await page.evaluate('window.kept5 === document.getElementById("set-5")'), Math.abs(y - await top()) < 2], [true, true]);
+    st.trash = false; await page.evaluate('document.getElementById("toasts").replaceChildren()'); await page.click('#set-5 .danger'); await idle(); ck('an error is visible further down too', /turned off/.test(await page.innerText('#toasts'))); st.trash = true;
+    const n = removed().length; st.noCheck = true; await page.click('#set-5 .danger'); await idle(); st.noCheck = false; ck('a failed check is not a possible trash', [removed().length - n, /may have moved/.test(await text()), await page.evaluate('S.undo.length')], [0, false, 1]);
+    await flip(2, 1); st.lost.add(uid(2)); await page.click('#trashAll'); await page.click('#askYes'); await idle(); ck('one refused set does not stop the others', await page.evaluate('S.sets.map(s => s.status)'), ['done', 'trashed', 'waiting', 'trashed', 'trashed']); ck('and says which', /Not found/.test(await page.innerText('#set-1')));
+    await page.click('#undo'); await idle(); ck('a failed Undo claims nothing', [/didn’t work/.test(await text()), /are still in/.test(await text())], [true, false]); st.lost.clear();
+    st.wait = 300; await page.click('#find'); await until('S.finding'); ck('old sets are locked during a search', await page.evaluate('[document.getElementById("sets").inert, document.getElementById("trashAll").disabled]'), [true, true]); await idle();
+  }],
+  'saved choices': [{ think:true, plain:true }, async ({ st, page, open, find, model, until, ck, req }) => {
+    await open(); await model(); await until('S.model'); await page.click('#openOptions'); await page.selectOption('#model', 'other-vision'); await page.click('#saveOptions'); await find();
+    await page.evaluate('view(S.sets[0], 1)'); ck('viewer before', (await page.innerText('#vFlip')).trim(), 'Keep'); await page.evaluate('void run()'); await until('S.sets[0].status === "done"'); ck('viewer follows the model', (await page.innerText('#vFlip')).trim(), 'Trash'); await page.keyboard.press('Escape');
+    await until('!S.running'); ck('answers with a thinking block', await page.evaluate('S.sets.every(s => s.status === "done")'));
+    st.modelOff = true; st.fav.add(uid(2)); await page.reload(); await until('!document.getElementById("album").disabled'); await find(); ck('a new favorite is kept', await page.evaluate('S.sets[0].marks[S.sets[0].photos[1].id].keep')); ck('the others are not', await page.evaluate('out(S.sets[0]).length'), 1);
+    st.dups = [{ duplicateId:'x', assets:PHOTOS.filter(a => [uid(1), uid(4)].includes(a.id)) }]; const how = async v => { await page.click('#openOptions'); await page.selectOption('#how', v); await page.click('#saveOptions'); await page.click('#find'); await until('!S.finding'); };
+    await how('immich'); ck('Immich’s duplicates alone', await page.evaluate('S.sets.map(s => s.photos.length)'), [2]); await page.click('#set-1 .photo:nth-child(2) .pick');
+    await how('both'); ck('joined with the time-based sets', await page.evaluate('S.sets.map(s => s.photos.length)'), [5, 5, 14, 3]);
+    await how('time'); ck('other options don’t cost you choices', await page.evaluate('S.sets.map(s => s.status)'), Array(5).fill('done'));
+    st.modelOff = false; await page.reload(); await until('S.model'); ck('the model is remembered', await page.evaluate('document.getElementById("model").value'), 'other-vision');
+    await find(); await page.evaluate('Storage.prototype.setItem = () => { throw new Error("full"); }'); await page.click('#set-3 .photo:nth-child(2) .pick'); ck('says when nothing can be saved', /storage is full/.test(await page.innerText('#toasts')));
+  }],
+  'failing photos': [{}, async ({ st, page, open, find, model, until, ck }) => {
+    await open(); await model(); await until('S.model'); await find(); [1, 4, 6].forEach(n => st.bad.add(uid(n)));
+    await page.click('#start'); await until('S.running'); await until('!S.running'); ck('stops after three', await page.evaluate('S.sets.map(s => s.status)'), ['error', 'error', 'error', 'waiting', 'waiting']);
+    await page.click('#start'); await until('S.running'); await until('!S.running'); ck('gets past them the next time', await page.evaluate('S.sets.map(s => s.status)'), ['error', 'error', 'error', 'done', 'done']);
+    st.bad.clear(); st.calls.length = 0; await page.click('#start'); await until('S.running'); await until('!S.running'); ck('and works once they load', await page.evaluate('S.sets.every(s => s.status === "done")'));
+    ck('with a new address, past Immich’s service worker', st.calls.some(c => c.p.includes(uid(1)) && /size=preview.*retry=/.test(c.search)));
   }],
   'model trouble': [{ cors:false }, async ({ st, page, open, find, model, until, ck }) => {
     await open(); ck('no contact before it is asked for', await page.innerText('#modelName'), 'No model connected'); await model(); await until('!document.getElementById("alert").hidden');

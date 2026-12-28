@@ -50,7 +50,7 @@ const ICONS = {
   link:'M4,1C2.89,1 2,1.89 2,3V7C2,8.11 2.89,9 4,9H1V11H13V9H10C11.11,9 12,8.11 12,7V3C12,1.89 11.11,1 10,1H4M4,3H10V7H4V3M3,13V18L3,20H10V18H5V13H3M14,13C12.89,13 12,13.89 12,15V19C12,20.11 12.89,21 14,21H11V23H23V21H20C21.11,21 22,20.11 22,19V15C22,13.89 21.11,13 20,13H14M14,15H20V19H14V15Z',
 };
 
-const S = { me:null, album:null, sets:[], model:false, running:false, trashing:false, stop:null, filter:'all', times:[], undo:[], view:null };
+const S = { me:null, album:null, sets:[], model:false, last:{ connected:false, model:'' }, finding:false, running:false, trashing:false, leaving:false, stop:null, filter:'all', times:[], undo:[], view:null };
 const $ = id => document.getElementById(id);
 
 /* ---------- small helpers ---------- */
@@ -74,10 +74,13 @@ const clock = s => s < 60 ? `${Math.max(1, Math.round(s))} s` : s < 3600 ? `${Ma
 const say = text => { $('message').textContent = text; };
 function warn(text, signIn = false) {
   $('alert').hidden = !text; $('alertText').textContent = text || ''; $('alertLink').hidden = !signIn; $('alertLink').href = SIGN_IN;
+  const box = $('scroll').getBoundingClientRect(), at = $('alert').getBoundingClientRect();
+  if (text && (at.top < box.top || at.top > box.bottom)) toast(text, { bad:true });      // the box is out of sight, further up
 }
-function toast(text, { bad = false, undo = false } = {}) {
-  const t = h('div', { className:'toast' + (bad ? ' bad' : '') }, h('span', {}, text), undo && h('button', { onclick:() => { t.remove(); restore(); } }, 'Undo'));
-  $('toasts').append(t); setTimeout(() => t.remove(), undo ? 10000 : 5000);
+function toast(text, { bad = false, undo = null } = {}) {      // undo: the batch that this message is about
+  const t = h('div', { className:'toast' + (bad ? ' bad' : '') }, h('span', {}, text), undo && h('button', { onclick:() => restore(undo) }, 'Undo'));
+  if (undo) undo.toast = t;
+  $('toasts').append(t); setTimeout(() => t.remove(), undo || bad ? 10000 : 5000);
 }
 
 /* ---------- talking to Immich ---------- */
@@ -97,25 +100,28 @@ async function call(path, { method = 'GET', body, headers = {}, signal } = {}) {
   throw new Error(why);
 }
 const getJson = async (path, opt) => (await call(path, opt)).json();
-const photoUrl = (p, size = 'thumbnail') => `/api/assets/${encodeURIComponent(p.id)}/thumbnail?size=${size}&edited=true` + (p.hash ? `&c=${encodeURIComponent(p.hash)}` : '');
+// Immich's service worker repeats its answer for an address for five minutes, a failed one too. So a photo that failed gets a new address.
+const retries = new Map();
+const photoUrl = (p, size = 'thumbnail') => `/api/assets/${encodeURIComponent(p.id)}/thumbnail?size=${size}&edited=true` + (p.hash ? `&c=${encodeURIComponent(p.hash)}` : '') + (retries.has(p.id) ? `&retry=${retries.get(p.id)}` : '');
 
 // Someone else may have signed in from another tab. Their photos and these choices must not mix.
 async function sameUser() {
   const me = await getJson('/api/users/me');
-  if (S.me && me.id !== S.me.id) { location.reload(); throw new Fatal('A different person signed in to Immich. Reloading.'); }
+  if (S.me && me.id !== S.me.id) { S.leaving = true; location.reload(); throw new Fatal('A different person signed in to Immich. Reloading.'); }
   return me;
 }
 async function loadPhoto(p, size) {
   const img = new Image();        // load events, not decode(), which can wait for a tab in the background
   try { await new Promise((yes, no) => { img.onload = yes; img.onerror = no; img.src = photoUrl(p, size); }); }
-  catch { await sameUser(); throw new Error('A photo could not be loaded, so this set was skipped.'); }   // signed out is told apart from a bad photo
+  catch { retries.set(p.id, Date.now()); await sameUser(); throw new Error('A photo could not be loaded, so this set was skipped.'); }   // signed out is told apart from a bad photo
   return img;
 }
 
 // Photos can only ever go to Immich's trash. Caddy writes the real request, always with force: false, and the page
 // has no other address that removes anything. With the trash turned off Immich would delete for good, so ask first.
 async function moveToTrash(ids) {
-  const f = await getJson('/api/server/features');
+  let f;
+  try { f = await getJson('/api/server/features'); } catch (e) { e.noAnswer = false; throw e; }      // nothing was sent yet
   if (f.trash !== true) throw new Fatal('The trash is turned off in Immich, so photos would be deleted for good. Nothing was removed. An admin can turn it on under Administration, Settings, Trash.');
   await call('trash', { method:'DELETE', headers:{ 'X-Asset-Ids': ids.map(i => `"${i}"`).join(',') } });
 }
@@ -124,16 +130,18 @@ async function moveToTrash(ids) {
 const store = {
   key: what => `similar-photos:${S.me.id}:${what}`,
   read(what) { try { return JSON.parse(localStorage.getItem(this.key(what))) || {}; } catch { return {}; } },
-  write(what, value) { try { localStorage.setItem(this.key(what), JSON.stringify(value)); } catch {} },
+  write(what, value) { try { localStorage.setItem(this.key(what), JSON.stringify(value)); return true; } catch { return false; } },
   forget() { for (const k of Object.keys(localStorage)) if (k.startsWith(this.key('album-'))) localStorage.removeItem(k); },
 };
 function saveChoices() {
-  const out = {};
-  for (const s of S.sets) if (s.status === 'done') out[s.key] = { marks:s.marks, sure:s.sure };
-  store.write('album-' + S.album.id, out);
+  const what = 'album-' + S.album.id, all = store.read(what);      // sets from other grouping options stay, for when you change back
+  for (const s of S.sets) if (s.status === 'done') all[s.key] = { marks:s.marks, sure:s.sure }; else if (s.status !== 'running') delete all[s.key];
+  const ok = store.write(what, all);
+  if (!ok && !S.full) toast('This browser’s storage is full, so your choices are not being saved. They are lost when you close this page.', { bad:true });
+  S.full = !ok;
 }
 const OPTIONS = ['how', 'gap', 'alike', 'llm', 'effort', 'detail', 'maxKeep', 'criteria'];
-function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), model:$('model').value, album:$('album').value, connected:S.model }); }
+function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:$('album').value }); }
 
 /* ---------- start-up ---------- */
 function theme(flip) {            // shares Immich's own light or dark setting
@@ -163,7 +171,8 @@ async function boot() {
     S.me = await sameUser(); drawAvatar(); document.body.hidden = false;
     const old = store.read('options');
     for (const k of OPTIONS) if (old[k] != null) { const was = $(k).value; $(k).value = old[k]; if ($(k).selectedIndex === -1) $(k).value = was; }
-    drawModel(false); if (old.connected) connect(old.model, true);   // only then: a first visit should not set off a permission question
+    S.last = { connected:!!old.connected, model:old.model || '' };
+    drawModel(false); if (S.last.connected) connect(true);   // only then: a first visit should not set off a permission question
     const albums = (await getJson('/api/albums')).sort((a, b) => a.albumName.localeCompare(b.albumName));
     $('album').replaceChildren(h('option', { value:'' }, albums.length ? 'Choose an album' : 'No albums yet'), ...albums.map(a => h('option', { value:a.id }, `${a.albumName || 'Untitled'} (${(a.assetCount ?? 0).toLocaleString()})`)));
     $('album').disabled = false; if (albums.some(a => a.id === old.album)) $('album').value = old.album;
@@ -215,8 +224,8 @@ async function pairsByTime(photos) {
   return near.filter(([a, b]) => looks.has(a.id) && looks.has(b.id) && apart(looks.get(a.id), looks.get(b.id)) <= limit).map(([a, b]) => [a.id, b.id]);
 }
 async function find() {
-  if (S.running || S.trashing) return;
-  warn(''); $('find').disabled = $('album').disabled = true; $('start').disabled = $('trashAll').disabled = true;
+  if (S.finding || S.running || S.trashing) return;
+  S.finding = true; warn(''); $('find').disabled = $('album').disabled = true; drawStatus();
   try {
     await sameUser(); saveOptions();
     const picked = { id:$('album').value, name:$('album').selectedOptions[0].textContent }, album = await albumPhotos(picked.id), how = $('how').value, total = album.size;
@@ -231,19 +240,19 @@ async function find() {
     if (how !== 'immich') for (const [a, b] of await pairsByTime([...album.values()])) join(a, b);
     const groups = new Map();
     for (const a of album.values()) { const k = top(a.id); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
-    S.album = picked; S.sets = []; S.times = []; S.undo = []; S.filter = 'all';
+    S.album = picked; S.sets = []; S.times = []; S.filter = 'all';
     const saved = store.read('album-' + picked.id), order = (a, b) => String(a.localDateTime).localeCompare(String(b.localDateTime)) || a.id.localeCompare(b.id);
     for (const g of [...groups.values()].filter(g => g.length > 1).map(g => g.sort(order)).sort((a, b) => order(a[0], b[0]))) {
       const photos = g.map(a => ({ id:a.id, hash:a.thumbhash, file:a.originalFileName, bytes:a.exifInfo?.fileSizeInByte || 0, fav:!!a.isFavorite, dims:a.width && a.height ? `${a.width} × ${a.height}` : '', when:Date.parse(a.localDateTime) || 0 }));
       const set = { key:photos.map(p => p.id.slice(0, 13)).sort().join(' '), photos, status:'waiting', marks:{}, sure:true, error:'' }, old = saved[set.key];
-      if (old && photos.every(p => old.marks[p.id])) Object.assign(set, { status:'done', marks:old.marks, sure:old.sure });
+      if (old && photos.every(p => old.marks[p.id])) Object.assign(set, { status:'done', marks:keepFavorites(photos, old.marks), sure:old.sure });
       S.sets.push(set);
     }
     const n = S.sets.reduce((t, s) => t + s.photos.length, 0), back = S.sets.filter(s => s.status === 'done').length;
     say(`${S.sets.length ? `${plural(n, 'photo')} in ${plural(S.sets.length, 'set')}, out of ${total.toLocaleString()} in the album.` : ''}${back ? ` ${plural(back, 'set')} already chosen last time.` : ''}${others ? ` Left out ${plural(others, 'photo')} that belong${others === 1 ? 's' : ''} to other people.` : ''}`.trim());
     $('empty').textContent = 'No similar photos found. Under Options, try a longer gap or a looser match.';
   } catch (e) { say(''); warn(e.message, e instanceof SignedOut); }
-  $('album').disabled = false; $('find').disabled = !$('album').value; drawAll();
+  S.finding = false; $('album').disabled = false; $('find').disabled = !$('album').value; drawAll();
 }
 
 /* ---------- the model on this computer ---------- */
@@ -265,16 +274,16 @@ async function askModel(path, opt = {}) {
   let why = await r.text(); try { const j = JSON.parse(why); why = j.error?.message || j.message || j.error || why; } catch {}
   throw Object.assign(new Error(`The model said: ${String(why).slice(0, 300)} (${r.status})`), { status:r.status });
 }
-async function connect(wanted, quiet = false) {
-  $('connect').disabled = true;
+async function connect(quiet = false) {
+  const wanted = S.last.model; $('connect').disabled = true;
   try {
     const d = await (await askModel('/models')).json(), ids = (d.data || []).map(m => m.id).filter(Boolean);
     if (!ids.length) throw new Error('The model server answered, but it has no model loaded.');
     $('model').replaceChildren(...ids.map(i => h('option', { value:i }, i))); $('model').disabled = false;
     if (ids.includes(wanted)) $('model').value = wanted;
-    drawModel(true); if (!quiet) { warn(''); saveOptions(); }
+    S.last = { connected:true, model:$('model').value }; drawModel(true); if (!quiet) { warn(''); saveOptions(); }
   } catch (e) { drawModel(false, true); if (!quiet) warn(e.message); }
-  $('connect').disabled = false; drawStatus();
+  $('connect').disabled = false; refresh();
 }
 function drawModel(ok, bad = false) {
   S.model = ok; $('modelDot').className = 'dot' + (ok ? ' ok' : bad ? ' bad' : '');
@@ -294,6 +303,7 @@ const SCHEMA = { type:'object', additionalProperties:false, required:['photos', 
 
 function check(text, count, max) {
   let d;
+  text = text.slice(text.lastIndexOf('</think>') + 1);      // some models put their thinking, braces and all, in the answer
   try { d = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw new Error('the answer was not valid JSON'); }
   const list = Array.isArray(d.photos) ? d.photos : [], seen = new Set(list.map(p => p?.number));
   if (list.length !== count || seen.size !== count || [...seen].some(n => !Number.isInteger(n) || n < 1 || n > count)) throw new Error(`the answer must list photos 1 to ${count} exactly once each`);
@@ -355,6 +365,11 @@ Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"sure":true}
     }
   }
 }
+// Favorites are only rejected by you: a rejection with a reason that you didn't change came from the model.
+function keepFavorites(photos, marks) {
+  for (const p of photos) { const m = marks[p.id]; if (p.fav && !m.keep && m.why && !m.mine) marks[p.id] = { keep:true, why:`Kept because it’s a favorite. The model said: ${m.why}` }; }
+  return marks;
+}
 async function judge(set, signal) {
   const max = Math.max(0, parseInt($('maxKeep').value, 10) || 0), marks = {};
   let pool = set.photos, sure = true;
@@ -369,17 +384,16 @@ async function judge(set, signal) {
     if (parts === 1 || next.length < 2 || next.length === pool.length) break;
     pool = next;                  // winners of each round meet in the next one
   }
-  for (const p of set.photos) if (p.fav && !marks[p.id].keep) marks[p.id] = { keep:true, why:`Kept because it’s a favorite. The model said: ${marks[p.id].why}` };
-  return { marks, sure };
+  return { marks:keepFavorites(set.photos, marks), sure };
 }
 
 /* ---------- the run ---------- */
 async function run(only) {
-  const list = only ? [only] : S.sets.filter(s => s.status === 'waiting' || s.status === 'error');
-  if (!list.length || S.running || S.trashing) return;
+  const list = only ? [only] : [...S.sets.filter(s => s.status === 'waiting'), ...S.sets.filter(s => s.status === 'error')];      // failed ones last, so they can't block the rest
+  if (!list.length || S.finding || S.running || S.trashing) return;
   if (!S.model) { await connect(); if (!S.model) return; }
   S.running = true; S.stop = new AbortController(); const { signal } = S.stop;
-  warn(''); say(''); $('live').hidden = false; $('find').disabled = $('album').disabled = true;
+  warn(''); say(''); $('live').hidden = false; $('find').disabled = $('album').disabled = true; refresh();
   let failed = 0, stopped = false;
   for (const set of list) {
     if (signal.aborted) break;
@@ -403,7 +417,7 @@ async function run(only) {
   }
   if (!only && !signal.aborted && !stopped) toast('Finished. Look through the sets and change anything you disagree with.');
   S.running = false; S.stop = null; $('live').hidden = true; $('album').disabled = false; $('find').disabled = !$('album').value;
-  document.title = 'Similar photos'; drawAll();
+  document.title = 'Similar photos'; refresh();
 }
 
 /* ---------- drawing ---------- */
@@ -436,19 +450,36 @@ function card(set) {
         set.status === 'done' && !k && h('span', { className:'flag' }, '. Keep at least one photo'), set.status === 'done' && !set.sure && h('span', { className:'flag' }, '. The model wasn’t sure'))),
       free && h('div', { className:'row' },
         h('span', { className:'pair' },
-          S.model && h('button', { className:'primary', disabled:S.running || S.trashing, 'data-focus':'ask', onclick:() => run(set) }, icon('wand'), set.status === 'done' ? 'Ask again' : 'Ask the model'),
-          h('button', { className:'second', disabled:S.trashing || (set.status === 'done' && !r), 'data-focus':'all', onclick:() => keepAll(set) }, icon('check'), 'Keep all')),
-        ready(set) && h('span', { className:'pair' }, h('button', { className:'danger', disabled:S.trashing, onclick:() => trash([set]) }, icon('trash'), `Trash ${r}`)))),
+          S.model && h('button', { className:'primary', disabled:S.running, 'data-focus':'ask', onclick:() => run(set) }, icon('wand'), set.status === 'done' ? 'Ask again' : 'Ask the model'),
+          h('button', { className:'second', disabled:set.status === 'done' && !r, 'data-focus':'all', onclick:() => keepAll(set) }, icon('check'), 'Keep all')),
+        ready(set) && h('span', { className:'pair' }, h('button', { className:'danger', onclick:() => trash([set]) }, icon('trash'), `Trash ${r}`)))),
     h('div', { className:'strip' }, h('div', {}, ...set.photos.map((p, i) => tile(set, p, i)))));
 }
+const shown = set => $('set-' + (S.sets.indexOf(set) + 1));
+function redraw(old, set) {       // only when something changed; keeps the sideways scroll and the focus
+  const now = card(set);
+  if (now.outerHTML === old.outerHTML) return;
+  const x = old.querySelector('.strip').scrollLeft, f = old.contains(document.activeElement) && document.activeElement.dataset.focus;
+  old.replaceWith(now); now.querySelector('.strip').scrollLeft = x;
+  if (f) now.querySelector(`[data-focus="${CSS.escape(f)}"]`)?.focus({ preventScroll:true });
+}
 function drawSet(set) {
-  const old = $('set-' + (S.sets.indexOf(set) + 1));
-  if (old) {                      // stays put even when it no longer fits the filter, so nothing jumps while you work
-    const x = old.querySelector('.strip').scrollLeft, f = old.contains(document.activeElement) && document.activeElement.dataset.focus, now = card(set);
-    old.replaceWith(now); now.querySelector('.strip').scrollLeft = x;
-    if (f) now.querySelector(`[data-focus="${CSS.escape(f)}"]`)?.focus({ preventScroll:true });
-  }
+  const old = shown(set);
+  if (old) redraw(old, set);
+  if ($('viewer').open && S.view.set === set) drawView();
   drawFilters();
+}
+// Brings the list up to date without rebuilding it, so nothing jumps while you work. A set stays even when it no longer fits the filter.
+function refresh() {
+  let last = null;
+  for (const set of S.sets) {
+    const old = shown(set);
+    if (old) redraw(old, set);
+    else if (FILTERS[S.filter][1](set)) { const now = card(set); if (last) last.after(now); else $('sets').prepend(now); }
+    last = shown(set) || last;
+  }
+  if (S.album) $('empty').hidden = $('sets').childElementCount > 0;
+  drawFilters(); drawStatus();
 }
 function drawList() {
   const list = S.sets.filter(FILTERS[S.filter][1]);
@@ -466,14 +497,15 @@ function drawAll() { drawFilters(); drawList(); drawStatus(); }
 function drawStatus() {
   const all = S.sets, done = all.filter(s => s.status === 'done' || s.status === 'trashed'), todo = all.filter(s => !done.includes(s)), go = all.filter(ready), pct = all.length ? Math.round(done.length / all.length * 100) : 0;
   $('title').textContent = 'Similar photos' + (all.length ? ` (${all.length.toLocaleString()})` : '');
-  $('run').hidden = !all.length; $('bar').firstElementChild.style.width = pct + '%'; $('bar').setAttribute('aria-valuenow', pct);
+  $('run').hidden = !all.length && !S.undo.length; $('actions').hidden = $('bar').hidden = !all.length; $('sets').inert = S.finding || S.trashing;
+  $('bar').firstElementChild.style.width = pct + '%'; $('bar').setAttribute('aria-valuenow', pct);
   const n = go.reduce((t, s) => t + out(s).length, 0), bytes = go.reduce((t, s) => t + out(s).reduce((a, p) => a + p.bytes, 0), 0);
   const recent = S.times.slice(-15), each = recent.reduce((a, b) => a + b, 0) / recent.length, left = todo.reduce((t, s) => t + s.photos.length, 0) * each;
-  $('counts').replaceChildren(...[`${done.length} of ${plural(all.length, 'set')} chosen`, n && `${plural(n, 'photo')} to trash${bytes ? `, ${megabytes(bytes)}` : ''}`, S.running && recent.length && todo.length && `About ${clock(left)} left`].filter(Boolean).map(t => h('span', {}, t)));
+  $('counts').replaceChildren(...[all.length ? `${done.length} of ${plural(all.length, 'set')} chosen` : 'Your last change can still be undone', n && `${plural(n, 'photo')} to trash${bytes ? `, ${megabytes(bytes)}` : ''}`, S.running && recent.length && todo.length && `About ${clock(left)} left`].filter(Boolean).map(t => h('span', {}, t)));
   if (S.running) document.title = `${done.length}/${all.length} Similar photos`;
   $('start').replaceChildren(icon(S.running ? 'pause' : 'wand'), S.running ? (S.stop.signal.aborted ? 'Pausing…' : 'Pause') : S.model ? (done.length && todo.length ? 'Continue with the model' : 'Choose with the model') : 'Connect a model');
-  $('start').disabled = S.trashing || (S.running ? S.stop.signal.aborted : S.model && !todo.length);
-  $('trashAll').replaceChildren(icon('trash'), n ? `Trash ${n.toLocaleString()}` : 'Trash'); $('trashAll').disabled = !n || S.running || S.trashing;
+  $('start').disabled = S.finding || S.trashing || (S.running ? S.stop.signal.aborted : S.model && !todo.length);
+  $('trashAll').replaceChildren(icon('trash'), n ? `Trash ${n.toLocaleString()}` : 'Trash'); $('trashAll').disabled = !n || S.finding || S.running || S.trashing;
   $('undo').hidden = !S.undo.length; $('undo').disabled = S.trashing; $('export').hidden = !done.length;
 }
 
@@ -486,6 +518,7 @@ function flip(set, p) {
   saveChoices(); drawSet(set); drawStatus();
 }
 function keepAll(set) {
+  if (set.status === 'trashed' || set.status === 'running' || S.trashing) return;
   for (const p of set.photos) { const m = set.marks[p.id]; if (!m || !m.keep) set.marks[p.id] = { keep:true, why:m?.why || '', mine:!!m?.why && !m.mine }; }
   Object.assign(set, { status:'done', sure:true, error:'' }); saveChoices(); drawSet(set); drawStatus();
 }
@@ -494,7 +527,8 @@ function keepAll(set) {
 function view(set, i) { S.view = { set, i }; drawView(); if (!$('viewer').open) $('viewer').showModal(); }
 function drawView() {
   const { set, i } = S.view, p = set.photos[i], m = set.marks[p.id];
-  $('vImg').src = photoUrl(p, 'preview'); $('vImg').alt = p.file; $('vCount').textContent = `${i + 1} / ${set.photos.length}`;
+  if ($('vImg').getAttribute('src') !== photoUrl(p, 'preview')) $('vImg').src = photoUrl(p, 'preview');
+  $('vImg').alt = p.file; $('vCount').textContent = `${i + 1} / ${set.photos.length}`;
   $('vWhy').textContent = m?.why || p.file; $('viewer').className = m ? (m.keep ? 'keep' : 'trash') : '';
   $('vFlip').replaceChildren(icon(m && !m.keep ? 'trash' : 'check'), m && !m.keep ? 'Trash' : 'Keep'); $('vFlip').disabled = set.status === 'trashed' || set.status === 'running';
   $('vOpen').href = '/photos/' + p.id;
@@ -518,35 +552,42 @@ async function trashAll() {
   if (n && await ask(`Move ${plural(n, 'photo')} to the trash?`, `From ${plural(list.length, 'set')}. They stay in Immich’s trash until it’s emptied there.${unsure ? ` The model wasn’t sure about ${plural(unsure, 'set')}.` : ''}`, 'Move to trash')) trash(list);
 }
 async function trash(list) {
-  if (S.trashing) return;
+  if (S.trashing || S.finding) return;
   S.trashing = true; warn(''); drawStatus();
-  const batch = { sets:[], ids:[] }; let count = 0;
+  const batch = { sets:[], ids:[] }; let count = 0, refused = 0;
   try {
     await sameUser();
     for (const set of list.filter(ready)) {
       const ids = out(set).map(p => p.id);
-      for (let i = 0; i < ids.length; i += TRASH_BATCH) {
-        const part = ids.slice(i, i + TRASH_BATCH);
-        try { await moveToTrash(part); }
-        catch (e) { if (e.noAnswer) { batch.ids.push(...part); e.message += ' The last photos may have moved to the trash already. Undo puts them back.'; } throw e; }
-        batch.ids.push(...part); count += part.length;
+      try {
+        for (let i = 0; i < ids.length; i += TRASH_BATCH) {
+          const part = ids.slice(i, i + TRASH_BATCH);
+          try { await moveToTrash(part); }
+          catch (e) { if (e.noAnswer) { batch.ids.push(...part); e.message += ' The last photos may have moved to the trash already. Undo puts them back.'; } throw e; }
+          batch.ids.push(...part); count += part.length;
+        }
+        set.status = 'trashed'; set.error = ''; batch.sets.push(set);
+      } catch (e) {               // a refusal concerns this set only; anything else would stop the others too
+        if (e instanceof Fatal) throw e;
+        set.error = e.message; refused++;
       }
-      set.status = 'trashed'; batch.sets.push(set); drawSet(set);
+      drawSet(set);
     }
+    if (refused) warn(`Immich refused ${plural(refused, 'set')}. A photo may have been removed there since. Find similar photos again to bring the list up to date.`);
   } catch (e) { warn(`${e.message}${count ? ` ${plural(count, 'photo')} had already moved to the trash.` : ''}`, e instanceof SignedOut); }
   if (batch.ids.length) S.undo.push(batch);
-  S.trashing = false; saveChoices(); S.running ? drawStatus() : drawAll();
-  if (count) toast(`Moved ${plural(count, 'photo')} to trash`, { undo:true });
+  S.trashing = false; saveChoices(); refresh();
+  if (count) toast(`Moved ${plural(count, 'photo')} to trash`, { undo:batch });
 }
-async function restore() {
-  const batch = S.undo.at(-1);
-  if (!batch || S.trashing) return;
-  S.trashing = true; warn(''); drawStatus();
+async function restore(batch) {
+  if (!S.undo.includes(batch) || S.trashing) return;
+  S.trashing = true; warn(''); batch.toast?.remove(); drawStatus();
   try {
     await sameUser(); await call('/api/trash/restore/assets', { method:'POST', body:{ ids:batch.ids } });
-    S.undo.pop(); batch.sets.forEach(s => { s.status = 'done'; }); toast(`Restored ${plural(batch.ids.length, 'photo')}`);
-  } catch (e) { warn(`Could not restore. The photos are still in Immich’s trash. ${e.message}`, e instanceof SignedOut); }
-  S.trashing = false; saveChoices(); S.running ? batch.sets.forEach(drawSet) : drawAll(); drawStatus();
+    S.undo = S.undo.filter(b => b !== batch); batch.sets.forEach(s => { s.status = 'done'; });
+    toast(`Restored ${plural(batch.ids.length, 'photo')}.${batch.sets.every(s => S.sets.includes(s)) ? '' : ' Find similar photos again to see them here.'}`);
+  } catch (e) { warn(`Undo didn’t work. Look for the photos in Immich’s trash. ${e.message}`, e instanceof SignedOut); }
+  S.trashing = false; if (S.album) saveChoices(); refresh();
 }
 function exportResults() {
   const sets = S.sets.filter(s => s.status === 'done' || s.status === 'trashed').map(s => ({ set:S.sets.indexOf(s) + 1, status:s.status, sure:s.sure, photos:s.photos.map(p => ({ id:p.id, file:p.file, keep:s.marks[p.id].keep, reason:s.marks[p.id].why, changedByYou:!!s.marks[p.id].mine })) }));
@@ -557,21 +598,21 @@ function exportResults() {
 /* ---------- wiring ---------- */
 $('theme').onclick = () => theme(true); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => theme());
 $('album').onchange = () => { $('find').disabled = !$('album').value; }; $('find').onclick = find;
-$('connect').onclick = () => connect($('model').value);
-$('start').onclick = () => { if (S.running) { S.stop.abort(); drawStatus(); } else if (!S.model) connect($('model').value); else run(); };
-$('trashAll').onclick = trashAll; $('undo').onclick = restore; $('export').onclick = exportResults;
+$('connect').onclick = () => connect();
+$('start').onclick = () => { if (S.running) { S.stop.abort(); drawStatus(); } else if (!S.model) connect(); else run(); };
+$('trashAll').onclick = trashAll; $('undo').onclick = () => restore(S.undo.at(-1)); $('export').onclick = exportResults;
 let llmWas = '';
 $('openOptions').onclick = () => { llmWas = $('llm').value; $('options').showModal(); };
 $('options').addEventListener('close', () => {
   if (!S.me) return;
-  if ($('llm').value !== llmWas) { try { llm(); drawModel(false); } catch (e) { $('llm').value = llmWas; warn(e.message); } }
-  if (S.model) drawModel(true);
-  saveOptions(); drawAll();
+  if ($('llm').value !== llmWas) { try { llm(); S.last = { connected:false, model:'' }; drawModel(false); } catch (e) { $('llm').value = llmWas; warn(e.message); } }
+  if (S.model) { S.last.model = $('model').value; drawModel(true); }
+  saveOptions(); refresh();
 });
 $('forget').onclick = async () => {
-  if (S.running || S.trashing) return toast('Pause first', { bad:true });
+  if (S.finding || S.running || S.trashing) return toast(S.running ? 'Pause first' : 'Wait a moment, then try again', { bad:true });
   store.forget(); S.sets.forEach(s => { if (s.status !== 'trashed') Object.assign(s, { status:'waiting', marks:{}, sure:true, error:'' }); }); drawAll(); toast('Choices forgotten');
 };
 $('vPrev').onclick = () => step(-1); $('vNext').onclick = () => step(1); $('vFlip').onclick = vFlip; $('vClose').onclick = () => $('viewer').close();
-addEventListener('beforeunload', e => { if (S.running || S.trashing) e.preventDefault(); });
+addEventListener('beforeunload', e => { if (!S.leaving && (S.running || S.trashing)) e.preventDefault(); });
 boot();

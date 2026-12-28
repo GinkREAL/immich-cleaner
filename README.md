@@ -12,7 +12,7 @@ This is an independent project. It is not made or endorsed by the Immich team.
 
 ## Install
 
-You need Immich behind Caddy 2.10 or newer (tested with 2.11), on `https://`, with the trash turned on in Immich.
+You need Immich behind Caddy 2.10 or newer (tested with 2.10.0, 2.11.4 and 2.11.9), on `https://`, with the trash turned on in Immich.
 
 1. Put this folder where Caddy can read it, for example `/srv/immich-cleaner`. If Caddy runs in Docker, mount it: `- ./immich-cleaner:/srv/immich-cleaner:ro`
 2. In your Caddyfile, add the `import` line above the `reverse_proxy` line you already have. It takes Immich's address, as Caddy reaches it, and the folder.
@@ -38,7 +38,7 @@ Your browser may ask whether the page can reach your local network. That is this
 ## How it stays safe
 
 - **Caddy writes the trash request itself**, always with `force: false`. The page sends only a list of photo IDs, and anything else is refused.
-- **A content security policy** limits the page to the few Immich addresses it needs. It can't reach Immich's delete, empty trash or album addresses, or any other website.
+- **A content security policy** limits the page to the few Immich addresses it needs. It can't delete albums, empty the trash or reach any other website. The policy limits addresses, not what is done with them, so a bug in the page could at worst create an album or ungroup Immich's duplicates.
 - **It checks that Immich's trash is on** before every request. When it's off, Immich deletes for good.
 - **Immich checks every request**, as it always does. The page itself holds no photos or names, and sends anyone who isn't signed in to Immich's login.
 - Only your own photos are considered, not other people's in a shared album.
