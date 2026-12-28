@@ -2,7 +2,7 @@
 
 Finds bursts of similar photos in an [Immich](https://immich.app) album, helps you choose the ones to keep, and moves the rest to Immich's trash.
 
-It is a static page that Caddy serves from Immich's own address, at `/tools/duplicateremover/`. It uses your Immich sign-in, so there is no API key and nothing new to run.
+It is a static page that Caddy serves from Immich's own address, at `/tools/cleaner/`. It uses your Immich sign-in, so there is no API key and nothing new to run.
 
 - **Bring your own model, if you like.** A vision model on the computer you browse from can suggest what to keep, with a reason for each photo. Without one, you choose by hand.
 - **Photos stay with you.** They go from Immich to your browser, and to that model if you connect one. Nowhere else.
@@ -19,11 +19,11 @@ You need Immich behind Caddy 2.10 or newer (tested with 2.11), on `https://`, wi
 
    ```caddyfile
    immich.example.com {
-       import /srv/immich-cleaner/duplicateremover.caddy immich-server:2283 /srv/immich-cleaner
+       import /srv/immich-cleaner/cleaner.caddy immich-server:2283 /srv/immich-cleaner
        reverse_proxy immich-server:2283
    }
    ```
-3. Reload Caddy and open `https://immich.example.com/tools/duplicateremover/`.
+3. Reload Caddy and open `https://immich.example.com/tools/cleaner/`.
 
 To uninstall, remove that line and the folder.
 

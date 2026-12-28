@@ -3,7 +3,7 @@
 // Needs Caddy, Node and Playwright with Chromium. SHOTS=folder also saves screenshots.
 const http = require('http'), fs = require('fs'), os = require('os'), path = require('path'), { spawn } = require('child_process');
 const { chromium } = require('playwright');
-const ROOT = path.join(__dirname, '..'), TOOL = '/tools/duplicateremover', ME = 'aaaaaaaa-0000-4000-8000-000000000000', OTHER = 'bbbbbbbb-0000-4000-8000-000000000000';
+const ROOT = path.join(__dirname, '..'), TOOL = '/tools/cleaner', ME = 'aaaaaaaa-0000-4000-8000-000000000000', OTHER = 'bbbbbbbb-0000-4000-8000-000000000000';
 const uid = n => `${n.toString(16).padStart(8, '0')}-0000-4000-8000-000000000000`;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -63,7 +63,7 @@ async function world(name, opt, body) {
   const st = { signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), ...opt };
   const a = http.createServer(fakeImmich(st)).listen(im), b = http.createServer(fakeModel(st, origin)).listen(ll);
   const conf = path.join(os.tmpdir(), `similar-${web}.caddy`);
-  fs.writeFileSync(conf, `{\n\tadmin off\n\tauto_https off\n}\n${origin} {\n\timport ${ROOT}/duplicateremover.caddy 127.0.0.1:${im} ${ROOT}\n\treverse_proxy 127.0.0.1:${im}\n}\n`);
+  fs.writeFileSync(conf, `{\n\tadmin off\n\tauto_https off\n}\n${origin} {\n\timport ${ROOT}/cleaner.caddy 127.0.0.1:${im} ${ROOT}\n\treverse_proxy 127.0.0.1:${im}\n}\n`);
   const caddy = spawn(process.env.CADDY || 'caddy', ['run', '--adapter', 'caddyfile', '--config', conf], { stdio:'ignore' }); process.on('exit', () => caddy.kill());
   const ctx = await browser.newContext({ viewport:{ width:1400, height:1000 }, colorScheme:opt.dark ? 'dark' : 'light', deviceScaleFactor:process.env.SHOTS ? 2 : 1 });
   await ctx.addCookies([{ name:'immich_access_token', value:'good', url:origin, httpOnly:true, sameSite:'Lax' }]);
@@ -87,7 +87,7 @@ const GOOD = { Cookie:'immich_access_token=good' }, ONE = `"${uid(1)}"`;
 const TESTS = {
   'visitors who are not signed in': [{}, async ({ st, req, ck }) => {
     const only = async (what, r, code) => { ck(what, r.code, code); ck(what + ', nothing else reached Immich', st.calls.filter(c => c.p !== '/api/users/me').length, 0); };
-    const page = await req('GET', TOOL + '/'); await only('page', page, 401); ck('shows the sign-in page', /Sign in to Immich/.test(page.text) && !/app\.js/.test(page.text)); ck('its own style is allowed', (() => { const css = page.text.match(/<style>(.*?)<\/style>/s)[1]; return page.h['content-security-policy'].includes('sha256-' + require('crypto').createHash('sha256').update(css).digest('base64')); })()); ck('link returns here', page.text.includes('/auth/login?continue=%2Ftools%2Fduplicateremover%2F'));
+    const page = await req('GET', TOOL + '/'); await only('page', page, 401); ck('shows the sign-in page', /Sign in to Immich/.test(page.text) && !/app\.js/.test(page.text)); ck('its own style is allowed', (() => { const css = page.text.match(/<style>(.*?)<\/style>/s)[1]; return page.h['content-security-policy'].includes('sha256-' + require('crypto').createHash('sha256').update(css).digest('base64')); })()); ck('link returns here', page.text.includes('/auth/login?continue=%2Ftools%2Fcleaner%2F'));
     for (const f of ['app.js', 'app.css', 'google-sans.woff2', 'index.html', 'anything']) await only(f, await req('GET', `${TOOL}/${f}`), 401);
     await only('made-up cookie', await req('GET', TOOL + '/', { Cookie:'immich_access_token=made-up' }), 401);
     await only('API key', await req('GET', TOOL + '/', { 'x-api-key':'good' }), 401);
@@ -106,7 +106,7 @@ const TESTS = {
     for (const m of ['POST', 'PUT', 'PATCH']) ck('refused: ' + m, (await req(m, TOOL + '/trash', { ...GOOD, 'X-Asset-Ids':ONE })).code, 405);
     ck('refused: another path', (await req('DELETE', TOOL + '/api/assets', { ...GOOD, 'X-Asset-Ids':ONE })).code, 405);
     ck('none of these reached Immich', st.calls.length, 0); ck('one photo in all', st.gone.size, n);
-    ck('no file outside web/', (await req('GET', TOOL + '/..%2fduplicateremover.caddy', GOOD)).text.includes('handle_path'), false);
+    ck('no file outside web/', (await req('GET', TOOL + '/..%2fcleaner.caddy', GOOD)).text.includes('handle_path'), false);
     ck('Immich itself is untouched', (await req('GET', '/photos')).text, '<title>Immich</title>');
   }],
   'what the page can reach': [{}, async ({ st, page, open, ck, removed }) => {
