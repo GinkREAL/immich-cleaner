@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Similar photos</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<nav class="navbar">
+  <a class="logo" href="/photos" aria-label="Back to Immich photos"><img src="/icon.svg" alt=""><span>immich</span></a>
+  <div class="row">
+    <button class="icon ghost" id="theme" aria-label="Switch between light and dark"></button>
+    <a class="avatar" id="avatar" href="/user-settings" aria-label="Account settings"></a>
+  </div>
+</nav>
+
+<div class="shell">
+  <aside class="sidebar" id="sidebar" aria-label="Immich"></aside>
+  <main>
+    <header class="title">
+      <h1 id="title">Similar photos</h1>
+      <div class="row">
+        <button class="ghost" id="export" hidden>Save results</button>
+        <button class="ghost" id="openOptions">Options</button>
+      </div>
+    </header>
+    <div class="scroll" id="scroll">
+      <div class="column">
+        <p class="muted" id="intro">Find photos that were taken moments apart or look alike, choose the ones to keep, and move the rest to the trash.</p>
+
+        <section class="card setup">
+          <div class="field grow"><label for="album">Album</label><select id="album" disabled><option>Loading albums…</option></select></div>
+          <button class="primary" id="find" disabled>Find similar photos</button>
+          <div class="model">
+            <span class="dot" id="modelDot"></span>
+            <div class="grow"><div id="modelName">No model connected</div><div class="muted small" id="modelHint"></div></div>
+            <button class="ghost" id="connect">Connect</button>
+          </div>
+        </section>
+
+        <div class="alert" id="alert" role="alert" hidden><span id="alertText"></span><a id="alertLink" class="button outline" target="_blank" rel="noopener" hidden>Sign in</a></div>
+        <p class="muted small" id="message" role="status"></p>
+
+        <section class="card run" id="run" hidden>
+          <div class="row spread">
+            <div class="counts" id="counts"></div>
+            <div class="row">
+              <button class="ghost" id="undo" hidden>Undo</button>
+              <span class="pair"><button class="primary" id="start">Choose with the model</button><button class="danger" id="trashAll">Trash</button></span>
+            </div>
+          </div>
+          <div class="bar" id="bar" role="progressbar" aria-label="Sets chosen" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+          <div class="live" id="live" hidden><div class="small medium" id="liveTitle"></div><div class="glance" id="liveStrip"></div><div class="thoughts small" id="thoughts" tabindex="0" aria-label="What the model is thinking"></div></div>
+        </section>
+
+        <div class="chips" id="filters" hidden></div>
+        <div id="sets"></div>
+        <p class="empty" id="empty" hidden></p>
+      </div>
+    </div>
+  </main>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<dialog id="options" aria-labelledby="optionsTitle"><form method="dialog">
+  <header><h2 id="optionsTitle">Options</h2><button class="icon ghost" id="closeOptions" aria-label="Close"></button></header>
+  <div class="body">
+    <h3>Finding similar photos</h3>
+    <div class="field"><label for="how">Look for</label><select id="how"><option value="both">Photos taken moments apart, and Immich’s duplicates</option><option value="time">Only photos taken moments apart</option><option value="immich">Only Immich’s duplicates</option></select></div>
+    <div class="two">
+      <div class="field"><label for="gap">Longest gap between photos</label><select id="gap"><option value="5">5 seconds</option><option value="20" selected>20 seconds</option><option value="60">1 minute</option><option value="300">5 minutes</option></select></div>
+      <div class="field"><label for="alike">How alike they must look</label><select id="alike"><option value="0.07">Very alike</option><option value="0.12" selected>Alike</option><option value="0.18">Loosely alike</option></select></div>
+    </div>
+    <h3>Model</h3>
+    <div class="field"><label for="llm">Address on this computer</label><input id="llm" spellcheck="false" autocomplete="off"><small id="llmHelp">Any OpenAI-compatible server with a vision model. Photos are sent there and nowhere else.</small></div>
+    <div class="two">
+      <div class="field"><label for="model">Model</label><select id="model" disabled><option value="">Connect first</option></select></div>
+      <div class="field"><label for="effort">Thinking</label><select id="effort"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></div>
+      <div class="field"><label for="detail">Photo size sent</label><select id="detail"><option value="1024">1024 px, faster</option><option value="1440" selected>1440 px, sees more</option></select></div>
+      <div class="field"><label for="maxKeep">Most to keep per set</label><input id="maxKeep" type="number" min="0" value="0"><small>0 lets the model decide</small></div>
+    </div>
+    <div class="field"><label for="criteria">What makes a photo worth keeping</label><textarea id="criteria" rows="9"></textarea></div>
+    <h3>This browser</h3>
+    <div class="row spread"><span class="small muted">Your choices are saved here so that you can continue later.</span><button type="button" class="ghost" id="forget">Forget all choices</button></div>
+  </div>
+  <footer><button class="primary" id="saveOptions">Done</button></footer>
+</form></dialog>
+
+<dialog id="ask" aria-labelledby="askTitle"><form method="dialog">
+  <header><h2 id="askTitle"></h2></header><div class="body"><p id="askText"></p></div>
+  <footer><button class="ghost" id="askNo" value="">Cancel</button><button class="danger" id="askYes" value="yes"></button></footer>
+</form></dialog>
+
+<dialog id="viewer" aria-label="Photo viewer">
+  <div class="top"><button class="icon" id="vClose" aria-label="Close"></button><span id="vCount"></span><span class="grow"></span><a class="button icon" id="vOpen" target="_blank" rel="noopener" aria-label="Open in Immich" title="Open in Immich"></a><button id="vFlip" title="Keep or trash (X)"></button></div>
+  <button class="icon side" id="vPrev" aria-label="Previous photo"></button><img id="vImg" alt=""><button class="icon side" id="vNext" aria-label="Next photo"></button>
+  <p id="vWhy"></p>
+</dialog>
+</body>
+</html>

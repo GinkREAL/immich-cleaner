@@ -1,0 +1,22 @@
+# Personal or secret: this repo is public
+LOCAL.md
+.env
+.env.*
+!.env.example
+*.har
+*.log
+*.pem
+*.key
+settings.json
+contact-sheet-results*.json
+photos/
+samples/
+screenshots/
+
+# Generated
+node_modules/
+dist/
+.venv/
+__pycache__/
+test-results/
+playwright-report/

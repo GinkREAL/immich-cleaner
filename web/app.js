@@ -1,0 +1,574 @@
+'use strict';
+// Finds similar photos in an Immich album, lets a model on this computer suggest which to keep, and moves the rest
+// to Immich's trash. It runs on Immich's own address and uses the visitor's Immich sign-in.
+
+const BATCH = 12;                 // most photos in one request to the model; bigger sets run in rounds
+const TRASH_BATCH = 100;          // most photos in one request to the trash
+const SIGN_IN = '/auth/login?continue=' + encodeURIComponent(location.pathname);
+const CRITERIA = `Reject for these, most serious first:
+1. Eyes closed or half closed, when another photo in the set has them open
+2. Blur, missed focus or camera shake
+3. Far too dark or too bright
+4. A finger or object over the lens, or a stranger in the way
+5. An awkward expression, when another photo has a better one
+6. Badly cropped faces
+
+Keep the best photo of each distinct moment or pose. When photos are nearly identical, keep only the best one. In a group shot, judge everyone, not only the person in the middle.`;
+
+// Material Design Icons, Apache 2.0
+const ICONS = {
+  photos:'M21,17H7V3H21M21,1H7A2,2 0 0,0 5,3V17A2,2 0 0,0 7,19H21A2,2 0 0,0 23,17V3A2,2 0 0,0 21,1M3,5H1V21A2,2 0 0,0 3,23H19V21H3M15.96,10.29L13.21,13.83L11.25,11.47L8.5,15H19.5L15.96,10.29Z',
+  search:'M9.5,3A6.5,6.5 0 0,1 16,9.5C16,11.11 15.41,12.59 14.44,13.73L14.71,14H15.5L20.5,19L19,20.5L14,15.5V14.71L13.73,14.44C12.59,15.41 11.11,16 9.5,16A6.5,6.5 0 0,1 3,9.5A6.5,6.5 0 0,1 9.5,3M9.5,5C7,5 5,7 5,9.5C5,12 7,14 9.5,14C12,14 14,12 14,9.5C14,7 12,5 9.5,5Z',
+  share:'M13.07 10.41A5 5 0 0 0 13.07 4.59A3.39 3.39 0 0 1 15 4A3.5 3.5 0 0 1 15 11A3.39 3.39 0 0 1 13.07 10.41M5.5 7.5A3.5 3.5 0 1 1 9 11A3.5 3.5 0 0 1 5.5 7.5M7.5 7.5A1.5 1.5 0 1 0 9 6A1.5 1.5 0 0 0 7.5 7.5M16 17V19H2V17S2 13 9 13 16 17 16 17M14 17C13.86 16.22 12.67 15 9 15S4.07 16.31 4 17M15.95 13A5.32 5.32 0 0 1 18 17V19H22V17S22 13.37 15.94 13Z',
+  heart:'M12,21.35L10.55,20.03C5.4,15.36 2,12.27 2,8.5C2,5.41 4.42,3 7.5,3C9.24,3 10.91,3.81 12,5.08C13.09,3.81 14.76,3 16.5,3C19.58,3 22,5.41 22,8.5C22,12.27 18.6,15.36 13.45,20.03L12,21.35Z',
+  heartO:'M12.1,18.55L12,18.65L11.89,18.55C7.14,14.24 4,11.39 4,8.5C4,6.5 5.5,5 7.5,5C9.04,5 10.54,6 11.07,7.36H12.93C13.46,6 14.96,5 16.5,5C18.5,5 20,6.5 20,8.5C20,11.39 16.86,14.24 12.1,18.55M16.5,3C14.76,3 13.09,3.81 12,5.08C10.91,3.81 9.24,3 7.5,3C4.42,3 2,5.41 2,8.5C2,12.27 5.4,15.36 10.55,20.03L12,21.35L13.45,20.03C18.6,15.36 22,12.27 22,8.5C22,5.41 19.58,3 16.5,3Z',
+  album:'M6,19L9,15.14L11.14,17.72L14.14,13.86L18,19H6M6,4H11V12L8.5,10.5L6,12M18,2H6A2,2 0 0,0 4,4V20A2,2 0 0,0 6,22H18A2,2 0 0,0 20,20V4A2,2 0 0,0 18,2Z',
+  toolbox:'M18 16H16V15H8V16H6V15H2V20H22V15H18V16M20 8H17V6C17 4.9 16.1 4 15 4H9C7.9 4 7 4.9 7 6V8H4C2.9 8 2 8.9 2 10V14H6V12H8V14H16V12H18V14H22V10C22 8.9 21.1 8 20 8M15 8H9V6H15V8Z',
+  archive:'M20 21H4V10H6V19H18V10H20V21M3 3H21V9H3V3M5 5V7H19V5M10.5 11V14H8L12 18L16 14H13.5V11',
+  lock:'M12,17C10.89,17 10,16.1 10,15C10,13.89 10.89,13 12,13A2,2 0 0,1 14,15A2,2 0 0,1 12,17M18,20V10H6V20H18M18,8A2,2 0 0,1 20,10V20A2,2 0 0,1 18,22H6C4.89,22 4,21.1 4,20V10C4,8.89 4.89,8 6,8H7V6A5,5 0 0,1 12,1A5,5 0 0,1 17,6V8H18M12,3A3,3 0 0,0 9,6V8H15V6A3,3 0 0,0 12,3Z',
+  trash:'M9,3V4H4V6H5V19A2,2 0 0,0 7,21H17A2,2 0 0,0 19,19V6H20V4H15V3H9M7,6H17V19H7V6M9,8V17H11V8H9M13,8V17H15V8H13Z',
+  sun:'M12,7A5,5 0 0,1 17,12A5,5 0 0,1 12,17A5,5 0 0,1 7,12A5,5 0 0,1 12,7M12,9A3,3 0 0,0 9,12A3,3 0 0,0 12,15A3,3 0 0,0 15,12A3,3 0 0,0 12,9M12,2L14.39,5.42C13.65,5.15 12.84,5 12,5C11.16,5 10.35,5.15 9.61,5.42L12,2M3.34,7L7.5,6.65C6.9,7.16 6.36,7.78 5.94,8.5C5.5,9.24 5.25,10 5.11,10.79L3.34,7M3.36,17L5.12,13.23C5.26,14 5.53,14.78 5.95,15.5C6.37,16.24 6.91,16.86 7.5,17.37L3.36,17M20.65,7L18.88,10.79C18.74,10 18.47,9.23 18.05,8.5C17.63,7.78 17.1,7.15 16.5,6.64L20.65,7M20.64,17L16.5,17.36C17.09,16.85 17.62,16.22 18.04,15.5C18.46,14.77 18.73,14 18.87,13.21L20.64,17M12,22L9.59,18.56C10.33,18.83 11.14,19 12,19C12.82,19 13.63,18.83 14.37,18.56L12,22Z',
+  moon:'M17.75,4.09L15.22,6.03L16.13,9.09L13.5,7.28L10.87,9.09L11.78,6.03L9.25,4.09L12.44,4L13.5,1L14.56,4L17.75,4.09M21.25,11L19.61,12.25L20.2,14.23L18.5,13.06L16.8,14.23L17.39,12.25L15.75,11L17.81,10.95L18.5,9L19.19,10.95L21.25,11M18.97,15.95C19.8,15.87 20.69,17.05 20.16,17.8C19.84,18.25 19.5,18.67 19.08,19.07C15.17,23 8.84,23 4.94,19.07C1.03,15.17 1.03,8.83 4.94,4.93C5.34,4.53 5.76,4.17 6.21,3.85C6.96,3.32 8.14,4.21 8.06,5.04C7.79,7.9 8.75,10.87 10.95,13.06C13.14,15.26 16.1,16.22 18.97,15.95M17.33,17.97C14.5,17.81 11.7,16.64 9.53,14.5C7.36,12.31 6.2,9.5 6.04,6.68C3.23,9.82 3.34,14.64 6.35,17.66C9.37,20.67 14.19,20.78 17.33,17.97Z',
+  zoom:'M9,2A7,7 0 0,1 16,9C16,10.57 15.5,12 14.61,13.19L15.41,14H16L22,20L20,22L14,16V15.41L13.19,14.61C12,15.5 10.57,16 9,16A7,7 0 0,1 2,9A7,7 0 0,1 9,2M8,5V8H5V10H8V13H10V10H13V8H10V5H8Z',
+  check:'M21,7L9,19L3.5,13.5L4.91,12.09L9,16.17L19.59,5.59L21,7Z',
+  undo:'M13.5,7A6.5,6.5 0 0,1 20,13.5A6.5,6.5 0 0,1 13.5,20H10V18H13.5C16,18 18,16 18,13.5C18,11 16,9 13.5,9H7.83L10.91,12.09L9.5,13.5L4,8L9.5,2.5L10.92,3.91L7.83,7H13.5M6,18H8V20H6V18Z',
+  cog:'M12,8A4,4 0 0,1 16,12A4,4 0 0,1 12,16A4,4 0 0,1 8,12A4,4 0 0,1 12,8M12,10A2,2 0 0,0 10,12A2,2 0 0,0 12,14A2,2 0 0,0 14,12A2,2 0 0,0 12,10M10,22C9.75,22 9.54,21.82 9.5,21.58L9.13,18.93C8.5,18.68 7.96,18.34 7.44,17.94L4.95,18.95C4.73,19.03 4.46,18.95 4.34,18.73L2.34,15.27C2.21,15.05 2.27,14.78 2.46,14.63L4.57,12.97L4.5,12L4.57,11L2.46,9.37C2.27,9.22 2.21,8.95 2.34,8.73L4.34,5.27C4.46,5.05 4.73,4.96 4.95,5.05L7.44,6.05C7.96,5.66 8.5,5.32 9.13,5.07L9.5,2.42C9.54,2.18 9.75,2 10,2H14C14.25,2 14.46,2.18 14.5,2.42L14.87,5.07C15.5,5.32 16.04,5.66 16.56,6.05L19.05,5.05C19.27,4.96 19.54,5.05 19.66,5.27L21.66,8.73C21.79,8.95 21.73,9.22 21.54,9.37L19.43,11L19.5,12L19.43,13L21.54,14.63C21.73,14.78 21.79,15.05 21.66,15.27L19.66,18.73C19.54,18.95 19.27,19.04 19.05,18.95L16.56,17.95C16.04,18.34 15.5,18.68 14.87,18.93L14.5,21.58C14.46,21.82 14.25,22 14,22H10M11.25,4L10.88,6.61C9.68,6.86 8.62,7.5 7.85,8.39L5.44,7.35L4.69,8.65L6.8,10.2C6.4,11.37 6.4,12.64 6.8,13.8L4.68,15.36L5.43,16.66L7.86,15.62C8.63,16.5 9.68,17.14 10.87,17.38L11.24,20H12.76L13.13,17.39C14.32,17.14 15.37,16.5 16.14,15.62L18.57,16.66L19.32,15.36L17.2,13.81C17.6,12.64 17.6,11.37 17.2,10.2L19.31,8.65L18.56,7.35L16.15,8.39C15.38,7.5 14.32,6.86 13.12,6.62L12.75,4H11.25Z',
+  close:'M19,6.41L17.59,5L12,10.59L6.41,5L5,6.41L10.59,12L5,17.59L6.41,19L12,13.41L17.59,19L19,17.59L13.41,12L19,6.41Z',
+  left:'M15.41,16.58L10.83,12L15.41,7.41L14,6L8,12L14,18L15.41,16.58Z',
+  right:'M8.59,16.58L13.17,12L8.59,7.41L10,6L16,12L10,18L8.59,16.58Z',
+  menu:'M3,6H21V8H3V6M3,11H21V13H3V11M3,16H21V18H3V16Z',
+  pause:'M14,19H18V5H14M6,19H10V5H6V19Z',
+  wand:'M7.5,5.6L5,7L6.4,4.5L5,2L7.5,3.4L10,2L8.6,4.5L10,7L7.5,5.6M19.5,15.4L22,14L20.6,16.5L22,19L19.5,17.6L17,19L18.4,16.5L17,14L19.5,15.4M22,2L20.6,4.5L22,7L19.5,5.6L17,7L18.4,4.5L17,2L19.5,3.4L22,2M13.34,12.78L15.78,10.34L13.66,8.22L11.22,10.66L13.34,12.78M14.37,7.29L16.71,9.63C17.1,10 17.1,10.65 16.71,11.04L5.04,22.71C4.65,23.1 4,23.1 3.63,22.71L1.29,20.37C0.9,20 0.9,19.35 1.29,18.96L12.96,7.29C13.35,6.9 14,6.9 14.37,7.29Z',
+  file:'M14,2L20,8V20A2,2 0 0,1 18,22H6A2,2 0 0,1 4,20V4A2,2 0 0,1 6,2H14M18,20V9H13V4H6V20H18M17,13V19H7L12,14L14,16M10,10.5A1.5,1.5 0 0,1 8.5,12A1.5,1.5 0 0,1 7,10.5A1.5,1.5 0 0,1 8.5,9A1.5,1.5 0 0,1 10,10.5Z',
+  clock:'M12,20A8,8 0 0,0 20,12A8,8 0 0,0 12,4A8,8 0 0,0 4,12A8,8 0 0,0 12,20M12,2A10,10 0 0,1 22,12A10,10 0 0,1 12,22C6.47,22 2,17.5 2,12A10,10 0 0,1 12,2M12.5,7V12.25L17,14.92L16.25,16.15L11,13V7H12.5Z',
+  size:'M6,2H18A2,2 0 0,1 20,4V20A2,2 0 0,1 18,22H6A2,2 0 0,1 4,20V4A2,2 0 0,1 6,2M12,4A6,6 0 0,0 6,10C6,13.31 8.69,16 12.1,16L11.22,13.77C10.95,13.29 11.11,12.68 11.59,12.4L12.45,11.9C12.93,11.63 13.54,11.79 13.82,12.27L15.74,14.69C17.12,13.59 18,11.9 18,10A6,6 0 0,0 12,4M12,9A1,1 0 0,1 13,10A1,1 0 0,1 12,11A1,1 0 0,1 11,10A1,1 0 0,1 12,9M7,18A1,1 0 0,0 6,19A1,1 0 0,0 7,20A1,1 0 0,0 8,19A1,1 0 0,0 7,18M12.09,13.27L14.58,19.58L17.17,18.08L12.95,12.77L12.09,13.27Z',
+  dims:'M17 4H20C21.1 4 22 4.9 22 6V8H20V6H17V4M4 8V6H7V4H4C2.9 4 2 4.9 2 6V8H4M20 16V18H17V20H20C21.1 20 22 19.1 22 18V16H20M7 18H4V16H2V18C2 19.1 2.9 20 4 20H7V18M16 10V14H8V10H16M18 8H6V16H18V8Z',
+  save:'M2 12H4V17H20V12H22V17C22 18.11 21.11 19 20 19H4C2.9 19 2 18.11 2 17V12M12 15L17.55 9.54L16.13 8.13L13 11.25V2H11V11.25L7.88 8.13L6.46 9.55L12 15Z',
+  open:'M14,3V5H17.59L7.76,14.83L9.17,16.24L19,6.41V10H21V3M19,19H5V5H12V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V12H19V19Z',
+  alert:'M12,2L1,21H23M12,6L19.53,19H4.47M11,10V14H13V10M11,16V18H13V16',
+  back:'M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z',
+  link:'M4,1C2.89,1 2,1.89 2,3V7C2,8.11 2.89,9 4,9H1V11H13V9H10C11.11,9 12,8.11 12,7V3C12,1.89 11.11,1 10,1H4M4,3H10V7H4V3M3,13V18L3,20H10V18H5V13H3M14,13C12.89,13 12,13.89 12,15V19C12,20.11 12.89,21 14,21H11V23H23V21H20C21.11,21 22,20.11 22,19V15C22,13.89 21.11,13 20,13H14M14,15H20V19H14V15Z',
+};
+
+const S = { me:null, album:null, sets:[], model:false, running:false, trashing:false, stop:null, filter:'all', times:[], undo:[], view:null };
+const $ = id => document.getElementById(id);
+
+/* ---------- small helpers ---------- */
+function icon(name) {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'), p = document.createElementNS(s.namespaceURI, 'path');
+  s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('class', 'i'); s.setAttribute('aria-hidden', 'true');
+  p.setAttribute('d', ICONS[name]); s.append(p); return s;
+}
+function h(tag, props = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e) e[k] = v; else e.setAttribute(k, v);
+  }
+  e.append(...kids.filter(k => k != null && k !== false && k !== ''));
+  return e;
+}
+const plural = (n, one, many = one + 's') => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const megabytes = b => b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB';
+const clock = s => s < 60 ? `${Math.max(1, Math.round(s))} s` : s < 3600 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+const say = text => { $('message').textContent = text; };
+function warn(text, signIn = false) {
+  $('alert').hidden = !text; $('alertText').textContent = text || ''; $('alertLink').hidden = !signIn; $('alertLink').href = SIGN_IN;
+}
+function toast(text, { bad = false, undo = false } = {}) {
+  const t = h('div', { className:'toast' + (bad ? ' bad' : '') }, h('span', {}, text), undo && h('button', { onclick:() => { t.remove(); restore(); } }, 'Undo'));
+  $('toasts').append(t); setTimeout(() => t.remove(), undo ? 10000 : 5000);
+}
+
+/* ---------- talking to Immich ---------- */
+class Fatal extends Error {}      // stops the whole run, not only one set
+class SignedOut extends Fatal { constructor() { super('You were signed out of Immich. Your choices are safe. Sign in, then come back here and continue.'); } }
+
+async function call(path, { method = 'GET', body, headers = {}, signal } = {}) {
+  let r;
+  try { r = await fetch(path, { method, signal, headers: body ? { ...headers, 'Content-Type':'application/json' } : headers, body: body && JSON.stringify(body) }); }
+  catch (e) { if (e.name === 'AbortError') throw e; throw Object.assign(new Fatal('Immich can’t be reached. Check your connection, then try again.'), { noAnswer:true }); }
+  if (r.ok) return r;
+  if (r.status === 401) throw new SignedOut();
+  if (r.status >= 502) throw Object.assign(new Fatal(`Immich isn’t answering right now (${r.status}). Try again in a moment.`), { noAnswer:true });
+  let why = await r.text();
+  try { const j = JSON.parse(why); why = j.message || j.error || why; } catch {}
+  why = `Immich said: ${(Array.isArray(why) ? why.join(', ') : String(why)).slice(0, 300) || 'error'} (${r.status})`;
+  throw new Error(why);
+}
+const getJson = async (path, opt) => (await call(path, opt)).json();
+const photoUrl = (p, size = 'thumbnail') => `/api/assets/${encodeURIComponent(p.id)}/thumbnail?size=${size}&edited=true` + (p.hash ? `&c=${encodeURIComponent(p.hash)}` : '');
+
+// Someone else may have signed in from another tab. Their photos and these choices must not mix.
+async function sameUser() {
+  const me = await getJson('/api/users/me');
+  if (S.me && me.id !== S.me.id) { location.reload(); throw new Fatal('A different person signed in to Immich. Reloading.'); }
+  return me;
+}
+async function loadPhoto(p, size) {
+  const img = new Image();        // load events, not decode(), which can wait for a tab in the background
+  try { await new Promise((yes, no) => { img.onload = yes; img.onerror = no; img.src = photoUrl(p, size); }); }
+  catch { await sameUser(); throw new Error('A photo could not be loaded, so this set was skipped.'); }   // signed out is told apart from a bad photo
+  return img;
+}
+
+// Photos can only ever go to Immich's trash. Caddy writes the real request, always with force: false, and the page
+// has no other address that removes anything. With the trash turned off Immich would delete for good, so ask first.
+async function moveToTrash(ids) {
+  const f = await getJson('/api/server/features');
+  if (f.trash !== true) throw new Fatal('The trash is turned off in Immich, so photos would be deleted for good. Nothing was removed. An admin can turn it on under Administration, Settings, Trash.');
+  await call('trash', { method:'DELETE', headers:{ 'X-Asset-Ids': ids.map(i => `"${i}"`).join(',') } });
+}
+
+/* ---------- saved in this browser, for this Immich user ---------- */
+const store = {
+  key: what => `similar-photos:${S.me.id}:${what}`,
+  read(what) { try { return JSON.parse(localStorage.getItem(this.key(what))) || {}; } catch { return {}; } },
+  write(what, value) { try { localStorage.setItem(this.key(what), JSON.stringify(value)); } catch {} },
+  forget() { for (const k of Object.keys(localStorage)) if (k.startsWith(this.key('album-'))) localStorage.removeItem(k); },
+};
+function saveChoices() {
+  const out = {};
+  for (const s of S.sets) if (s.status === 'done') out[s.key] = { marks:s.marks, sure:s.sure };
+  store.write('album-' + S.album.id, out);
+}
+const OPTIONS = ['how', 'gap', 'alike', 'llm', 'effort', 'detail', 'maxKeep', 'criteria'];
+function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), model:$('model').value, album:$('album').value, connected:S.model }); }
+
+/* ---------- start-up ---------- */
+function theme(flip) {            // shares Immich's own light or dark setting
+  let v = 'system';
+  try { v = JSON.parse(localStorage.getItem('immich-ui-theme')) || v; } catch {}
+  let dark = v === 'system' ? matchMedia('(prefers-color-scheme: dark)').matches : v === 'dark';
+  if (flip) { dark = !dark; try { localStorage.setItem('immich-ui-theme', JSON.stringify(dark ? 'dark' : 'light')); } catch {} }
+  document.documentElement.classList.toggle('dark', dark);
+  $('theme').replaceChildren(icon(dark ? 'sun' : 'moon'));
+}
+function frame() {
+  theme();
+  const at = (href, name, i, here) => h('a', { href, className:here ? 'here' : '' }, icon(i), name);
+  $('sidebar').append(at('/photos', 'Photos', 'photos'), at('/explore', 'Explore', 'search'), at('/sharing', 'Sharing', 'share'), h('p', {}, 'Library'),
+    at('/favorites', 'Favorites', 'heartO'), at('/albums', 'Albums', 'album'), at('/utilities', 'Utilities', 'toolbox', true), at('/archive', 'Archive', 'archive'), at('/locked', 'Locked Folder', 'lock'), at('/trash', 'Trash', 'trash'));
+  for (const [id, i] of Object.entries({ find:'search', export:'save', openOptions:'cog', connect:'link', undo:'undo', closeOptions:'close', vClose:'back', vPrev:'left', vNext:'right', vOpen:'open' })) $(id).prepend(icon(i));
+  $('criteria').value = CRITERIA; $('llm').value = 'http://127.0.0.1:8080';
+}
+function drawAvatar() {
+  const { id, name, profileImagePath, profileChangedAt } = S.me;
+  $('avatar').title = name; $('avatar').textContent = (name || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
+  if (profileImagePath) { const img = h('img', { alt:'', onload:() => $('avatar').replaceChildren(img), src:`/api/users/${id}/profile-image?updatedAt=${encodeURIComponent(profileChangedAt)}` }); }
+}
+async function boot() {
+  frame();
+  try {
+    S.me = await sameUser(); drawAvatar();
+    const old = store.read('options');
+    for (const k of OPTIONS) if (old[k] != null) { const was = $(k).value; $(k).value = old[k]; if ($(k).selectedIndex === -1) $(k).value = was; }
+    drawModel(false); if (old.connected) connect(old.model, true);   // only then: a first visit should not set off a permission question
+    const albums = (await getJson('/api/albums')).sort((a, b) => a.albumName.localeCompare(b.albumName));
+    $('album').replaceChildren(h('option', { value:'' }, albums.length ? 'Choose an album' : 'No albums yet'), ...albums.map(a => h('option', { value:a.id }, `${a.albumName || 'Untitled'} (${(a.assetCount ?? 0).toLocaleString()})`)));
+    $('album').disabled = false; if (albums.some(a => a.id === old.album)) $('album').value = old.album;
+    $('find').disabled = !$('album').value;
+    if ((await getJson('/api/server/features')).trash !== true) warn('The trash is turned off in Immich, so this tool can’t remove photos. You can still look for similar ones.');
+  } catch (e) { warn(e.message, e instanceof SignedOut); }
+}
+
+/* ---------- find the sets ---------- */
+async function albumPhotos(id) {
+  const all = new Map();
+  for (let page = 1; page;) {
+    const { assets } = await getJson('/api/search/metadata', { method:'POST', body:{ albumIds:[id], page, size:1000, withExif:true } });
+    assets.items.forEach(a => all.set(a.id, a));
+    say(`Reading the album: ${plural(all.size, 'photo')}`);
+    page = Number(assets.nextPage) || 0;
+  }
+  return all;
+}
+const usable = a => a.type === 'IMAGE' && !a.isTrashed && !a.isOffline;
+const mine = a => !a.ownerId || a.ownerId === S.me.id;
+// A tiny 8 by 8 colour version with the overall brightness taken out, so a dark or blurred twin still matches.
+async function sketch(p) {
+  const img = await loadPhoto(p, 'thumbnail'), g = h('canvas', { width:8, height:8 }).getContext('2d', { willReadFrequently:true });
+  g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, 8, 8);
+  const d = g.getImageData(0, 0, 8, 8).data, v = [];
+  for (let i = 0; i < d.length; i += 4) v.push(d[i] / 255, d[i + 1] / 255, d[i + 2] / 255);
+  const mean = v.reduce((x, y) => x + y) / v.length;
+  return v.map(x => x - mean);
+}
+const apart = (a, b) => a.reduce((t, x, i) => t + Math.abs(x - b[i]), 0) / a.length;
+
+async function pairsByTime(photos) {
+  const gap = +$('gap').value * 1000, limit = +$('alike').value, list = photos.map(a => ({ id:a.id, hash:a.thumbhash, t:Date.parse(a.localDateTime) })).filter(p => p.t).sort((a, b) => a.t - b.t);
+  const near = [];
+  for (let i = 1; i < list.length; i++) for (let j = i - 1; j >= Math.max(0, i - 4) && list[i].t - list[j].t <= gap; j--) near.push([list[j], list[i]]);
+  const todo = [...new Set(near.flat())], looks = new Map(); let next = 0, seen = 0;
+  await Promise.all(Array.from({ length:8 }, async () => {
+    while (next < todo.length) {
+      const p = todo[next++];
+      try { looks.set(p.id, await sketch(p)); } catch (e) { if (e instanceof Fatal) throw e; }
+      if (++seen % 10 === 0) say(`Comparing photos taken close together: ${seen} of ${todo.length}`);
+    }
+  }));
+  if (looks.size < todo.length) toast(`${plural(todo.length - looks.size, 'photo')} could not be loaded and ${todo.length - looks.size === 1 ? 'was' : 'were'} not compared.`, { bad:true });
+  return near.filter(([a, b]) => looks.has(a.id) && looks.has(b.id) && apart(looks.get(a.id), looks.get(b.id)) <= limit).map(([a, b]) => [a.id, b.id]);
+}
+async function find() {
+  if (S.running || S.trashing) return;
+  warn(''); $('find').disabled = $('album').disabled = true; $('start').disabled = $('trashAll').disabled = true;
+  try {
+    await sameUser(); saveOptions();
+    const picked = { id:$('album').value, name:$('album').selectedOptions[0].textContent }, album = await albumPhotos(picked.id), how = $('how').value, total = album.size;
+    let others = 0;
+    for (const [id, a] of album) if (!usable(a)) album.delete(id); else if (!mine(a)) { album.delete(id); others++; }
+    const root = new Map(), top = id => { while (root.has(id)) id = root.get(id); return id; };
+    const join = (a, b) => { a = top(a); b = top(b); if (a !== b) root.set(a, b); };
+    if (how !== 'time') for (const g of await getJson('/api/duplicates')) {
+      const here = g.assets.filter(a => album.has(a.id));
+      here.slice(1).forEach(a => join(here[0].id, a.id));
+    }
+    if (how !== 'immich') for (const [a, b] of await pairsByTime([...album.values()])) join(a, b);
+    const groups = new Map();
+    for (const a of album.values()) { const k = top(a.id); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
+    S.album = picked; S.sets = []; S.times = []; S.undo = []; S.filter = 'all';
+    const saved = store.read('album-' + picked.id), order = (a, b) => String(a.localDateTime).localeCompare(String(b.localDateTime)) || a.id.localeCompare(b.id);
+    for (const g of [...groups.values()].filter(g => g.length > 1).map(g => g.sort(order)).sort((a, b) => order(a[0], b[0]))) {
+      const photos = g.map(a => ({ id:a.id, hash:a.thumbhash, file:a.originalFileName, bytes:a.exifInfo?.fileSizeInByte || 0, fav:!!a.isFavorite, dims:a.width && a.height ? `${a.width} × ${a.height}` : '', when:Date.parse(a.localDateTime) || 0 }));
+      const set = { key:photos.map(p => p.id.slice(0, 13)).sort().join(' '), photos, status:'waiting', marks:{}, sure:true, error:'' }, old = saved[set.key];
+      if (old && photos.every(p => old.marks[p.id])) Object.assign(set, { status:'done', marks:old.marks, sure:old.sure });
+      S.sets.push(set);
+    }
+    const n = S.sets.reduce((t, s) => t + s.photos.length, 0), back = S.sets.filter(s => s.status === 'done').length;
+    say(`${S.sets.length ? `${plural(n, 'photo')} in ${plural(S.sets.length, 'set')}, out of ${total.toLocaleString()} in the album.` : ''}${back ? ` ${plural(back, 'set')} already chosen last time.` : ''}${others ? ` Left out ${plural(others, 'photo')} that belong${others === 1 ? 's' : ''} to other people.` : ''}`.trim());
+    $('empty').textContent = 'No similar photos found. Under Options, try a longer gap or a looser match.';
+  } catch (e) { say(''); warn(e.message, e instanceof SignedOut); }
+  $('album').disabled = false; $('find').disabled = !$('album').value; drawAll();
+}
+
+/* ---------- the model on this computer ---------- */
+function llm() {                  // only this computer; the page's security policy refuses anything else too
+  let u; try { u = new URL($('llm').value.trim()); } catch {}
+  if (!u || u.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(u.hostname)) throw new Error('The model’s address must be on this computer, such as http://127.0.0.1:8080');
+  return u.origin + '/v1';
+}
+const LLM_HELP = () => `The model at ${$('llm').value} can’t be reached. Check that:
+• it is running and has finished loading
+• its settings allow requests from ${location.origin} (often called CORS or allowed origins)
+• this browser may reach your local network, if it asked`;
+async function askModel(path, opt = {}) {
+  const base = llm();
+  let r;
+  try { r = await fetch(base + path, { ...opt, credentials:'omit', referrerPolicy:'no-referrer' }); }
+  catch (e) { if (e.name === 'AbortError') throw e; drawModel(false, true); throw new Fatal(LLM_HELP()); }
+  if (r.ok) return r;
+  let why = await r.text(); try { const j = JSON.parse(why); why = j.error?.message || j.message || j.error || why; } catch {}
+  throw Object.assign(new Error(`The model said: ${String(why).slice(0, 300)} (${r.status})`), { status:r.status });
+}
+async function connect(wanted, quiet = false) {
+  $('connect').disabled = true;
+  try {
+    const d = await (await askModel('/models')).json(), ids = (d.data || []).map(m => m.id).filter(Boolean);
+    if (!ids.length) throw new Error('The model server answered, but it has no model loaded.');
+    $('model').replaceChildren(...ids.map(i => h('option', { value:i }, i))); $('model').disabled = false;
+    if (ids.includes(wanted)) $('model').value = wanted;
+    drawModel(true); if (!quiet) { warn(''); saveOptions(); }
+  } catch (e) { drawModel(false, true); if (!quiet) warn(e.message); }
+  $('connect').disabled = false; drawStatus();
+}
+function drawModel(ok, bad = false) {
+  S.model = ok; $('modelDot').className = 'dot' + (ok ? ' ok' : bad ? ' bad' : '');
+  $('modelName').textContent = ok ? $('model').value : bad ? 'Model not reachable' : 'No model connected';
+  $('modelHint').textContent = ok ? 'Running on this computer' : 'Optional. A vision model on this computer can suggest which photos to keep. You can also choose by hand.';
+  $('connect').lastChild.textContent = ok ? 'Check again' : 'Connect';
+}
+async function picture(p) {
+  const img = await loadPhoto(p, 'preview'), k = Math.min(1, +$('detail').value / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = h('canvas', { width:Math.round(img.naturalWidth * k), height:Math.round(img.naturalHeight * k) });
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', .88);
+}
+const SCHEMA = { type:'object', additionalProperties:false, required:['photos', 'sure'], properties:{
+  photos:{ type:'array', items:{ type:'object', additionalProperties:false, required:['number', 'reason', 'keep'],
+    properties:{ number:{ type:'integer' }, reason:{ type:'string' }, keep:{ type:'boolean' } } } }, sure:{ type:'boolean' } } };
+
+function check(text, count, max) {
+  let d;
+  try { d = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw new Error('the answer was not valid JSON'); }
+  const list = Array.isArray(d.photos) ? d.photos : [], seen = new Set(list.map(p => p?.number));
+  if (list.length !== count || seen.size !== count || [...seen].some(n => !Number.isInteger(n) || n < 1 || n > count)) throw new Error(`the answer must list photos 1 to ${count} exactly once each`);
+  if (list.some(p => typeof p.keep !== 'boolean' || !String(p.reason || '').trim())) throw new Error('every photo needs keep and a reason');
+  const kept = list.filter(p => p.keep).length;
+  if (!kept) throw new Error('at least one photo must be kept');
+  if (max && kept > max) throw new Error(`keep at most ${max}`);
+  return d;
+}
+async function stream(messages, signal) {
+  const body = { model:$('model').value, messages, stream:true, temperature:.3, max_tokens:12000 };
+  const extra = { reasoning_effort:$('effort').value, response_format:{ type:'json_schema', json_schema:{ name:'choices', schema:SCHEMA } } };
+  const post = b => askModel('/chat/completions', { method:'POST', signal, headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(b) });
+  let r;
+  try { r = await post({ ...body, ...extra }); }
+  catch (e) { if (e.status !== 400 && e.status !== 422) throw e; r = await post(body); }   // some servers refuse the extras; the answer is checked either way
+  const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', out = '', end = '';
+  for (;;) {
+    const { value, done } = await rd.read();
+    buf += done ? '\n' : dec.decode(value, { stream:true });
+    const lines = buf.split('\n'); buf = lines.pop();
+    for (const l of lines) {
+      if (!l.startsWith('data:') || l.includes('[DONE]')) continue;
+      let j; try { j = JSON.parse(l.slice(5)); } catch { continue; }
+      if (j.error) throw new Error(j.error.message || 'the model reported an error');
+      const c = j.choices?.[0]; if (!c) continue;
+      const t = c.delta?.reasoning_content || c.delta?.reasoning;
+      if (t) think(t);
+      if (c.delta?.content) { if (!out) think('\n\nWriting the answer'); out += c.delta.content; }
+      if (c.finish_reason) end = c.finish_reason;
+    }
+    if (done) break;
+  }
+  if (end === 'length') throw new Error('The answer was cut off. Try less thinking.');
+  return out;
+}
+function think(t) {
+  const box = $('thoughts'), low = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  box.append(t); if (low) box.scrollTop = box.scrollHeight;
+}
+async function decide(photos, max, signal) {
+  // Numbers only: IDs get miscopied, and file names bias the answer.
+  const content = [{ type:'text', text:`These ${photos.length} photos were grouped automatically because they look alike or were taken moments apart. Decide for each one: keep or reject. If a photo shows a different subject or scene from the others, it was grouped by mistake: keep it.
+
+${$('criteria').value.trim()}
+
+${max ? `Keep at most ${max}. ` : ''}Always keep at least one. Look at every photo and compare them with each other.
+
+Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"sure":true}. For each photo give its number, a reason of one short sentence about what is visible in that photo, and keep as true or false. If they are truly alike and you can't tell which is best, set sure to false.` }];
+  for (let i = 0; i < photos.length; i++) { content.push({ type:'text', text:`Photo ${i + 1}:` }, { type:'image_url', image_url:{ url:await picture(photos[i]) } }); signal.throwIfAborted(); }
+  const messages = [{ role:'user', content }];
+  for (let attempt = 1; ; attempt++) {
+    const text = await stream(messages, signal);
+    try { return check(text, photos.length, max); }
+    catch (e) {
+      if (attempt === 2) throw new Error('No usable answer: ' + e.message);
+      think(`\n\nAsking again: ${e.message}\n\n`);
+      messages.push({ role:'assistant', content:text || '(empty)' }, { role:'user', content:`That can't be used: ${e.message}. Answer again.` });
+    }
+  }
+}
+async function judge(set, signal) {
+  const max = Math.max(0, parseInt($('maxKeep').value, 10) || 0), marks = {};
+  let pool = set.photos, sure = true;
+  for (;;) {
+    const parts = Math.ceil(pool.length / BATCH), next = [];
+    for (let i = 0; i < parts; i++) {
+      const part = pool.slice(Math.floor(i * pool.length / parts), Math.floor((i + 1) * pool.length / parts));
+      const d = await decide(part, max && parts > 1 ? Math.min(max, part.length - 1) : max, signal);
+      if (!d.sure) sure = false;
+      for (const p of d.photos) { marks[part[p.number - 1].id] = { keep:p.keep, why:String(p.reason).trim() }; if (p.keep) next.push(part[p.number - 1]); }
+    }
+    if (parts === 1 || next.length < 2 || next.length === pool.length) break;
+    pool = next;                  // winners of each round meet in the next one
+  }
+  for (const p of set.photos) if (p.fav && !marks[p.id].keep) marks[p.id] = { keep:true, why:`Kept because it’s a favorite. The model said: ${marks[p.id].why}` };
+  return { marks, sure };
+}
+
+/* ---------- the run ---------- */
+async function run(only) {
+  const list = only ? [only] : S.sets.filter(s => s.status === 'waiting' || s.status === 'error');
+  if (!list.length || S.running || S.trashing) return;
+  if (!S.model) { await connect(); if (!S.model) return; }
+  S.running = true; S.stop = new AbortController(); const { signal } = S.stop;
+  warn(''); say(''); $('live').hidden = false; $('find').disabled = $('album').disabled = true;
+  let failed = 0, stopped = false;
+  for (const set of list) {
+    if (signal.aborted) break;
+    if (set.status === 'trashed' || (!only && set.status === 'done')) continue;      // handled by hand while the model was busy
+    const before = { status:set.status, marks:set.marks, sure:set.sure, error:set.error };
+    Object.assign(set, { status:'running', error:'' }); drawSet(set); drawStatus();
+    $('thoughts').textContent = ''; $('liveTitle').textContent = `Looking at set ${S.sets.indexOf(set) + 1}, ${plural(set.photos.length, 'photo')}`;
+    $('liveStrip').replaceChildren(...set.photos.map(p => h('img', { src:photoUrl(p), alt:'' })));
+    const t0 = performance.now();
+    try {
+      await sameUser();
+      Object.assign(set, await judge(set, signal), { status:'done' }); failed = 0;
+      S.times.push((performance.now() - t0) / 1000 / set.photos.length); saveChoices();
+    } catch (e) {
+      if (signal.aborted) Object.assign(set, before);
+      else if (e instanceof Fatal) { Object.assign(set, before); warn(e.message, e instanceof SignedOut); stopped = true; }
+      else { Object.assign(set, before.status === 'done' ? before : { status:'error' }, { error:e.message }); if (++failed === 3) { warn('Stopped after three failed sets in a row. The last one: ' + e.message); stopped = true; } }
+    }
+    drawSet(set); drawStatus();
+    if (stopped) break;
+  }
+  if (!only && !signal.aborted && !stopped) toast('Finished. Look through the sets and change anything you disagree with.');
+  S.running = false; S.stop = null; $('live').hidden = true; $('album').disabled = false; $('find').disabled = !$('album').value;
+  document.title = 'Similar photos'; drawAll();
+}
+
+/* ---------- drawing ---------- */
+const out = s => s.photos.filter(p => s.marks[p.id] && !s.marks[p.id].keep);
+const kept = s => s.photos.filter(p => s.marks[p.id]?.keep);
+const ready = s => s.status === 'done' && out(s).length > 0 && kept(s).length > 0;
+const FILTERS = {
+  all:['All', () => true], waiting:['Not chosen yet', s => s.status === 'waiting' || s.status === 'running'], ready:['Ready to trash', ready],
+  look:['Worth a look', s => !!s.error || (s.status === 'done' && (!s.sure || !kept(s).length))], clean:['Keeping all', s => s.status === 'done' && !out(s).length], trashed:['Trashed', s => s.status === 'trashed'],
+};
+function tile(set, p, i) {
+  const m = set.marks[p.id], fixed = set.status === 'trashed' || set.status === 'running';
+  const label = m ? (m.keep ? 'Keep' : set.status === 'trashed' ? 'In the trash' : 'Trash') : '';
+  return h('div', { className:'photo' + (m ? (m.keep ? ' keep' : ' trash') : '') },
+    h('div', { className:'shot' },
+      h('button', { className:'pick', disabled:fixed, 'aria-pressed':String(!m || m.keep), 'aria-label':`Keep ${p.file}`, 'data-focus':p.id, onclick:() => flip(set, p) },
+        h('img', { src:photoUrl(p), loading:'lazy', alt:'', draggable:false }), label && h('span', { className:'chip' }, label)),
+      h('button', { className:'icon zoom', title:'View', 'aria-label':`View ${p.file}`, onclick:() => view(set, i) }, icon('zoom')),
+      p.fav && h('span', { className:'fav', title:'Favorite' }, icon('heart'))),
+    h('div', { className:'info' },
+      m?.why && h('p', {}, m.mine && h('small', {}, 'You changed this. The model said:'), m.why),
+      ...[['file', p.file], ['size', p.bytes && megabytes(p.bytes)], ['dims', p.dims], ['clock', p.when && new Date(p.when).toLocaleString(undefined, { timeZone:'UTC', dateStyle:'medium', timeStyle:'medium' })]].filter(x => x[1]).map(([i, t]) => h('div', {}, icon(i), h('span', {}, t)))));
+}
+function card(set) {
+  const n = S.sets.indexOf(set) + 1, r = out(set).length, k = kept(set).length, free = set.status !== 'trashed' && set.status !== 'running';
+  const text = { waiting:'Not chosen yet', running:'Looking…', error:'', trashed:`${plural(r, 'photo')} moved to trash`, done:r ? `Keep ${k}, trash ${r}` : 'Keeping all' }[set.status];
+  return h('article', { className:'set ' + set.status, id:'set-' + n },
+    h('div', { className:'head' },
+      h('div', {}, h('div', { className:'medium' }, `Set ${n}`), h('div', { className:'small muted' }, text, set.error && h('span', { className:'flag' }, (text ? '. ' : '') + set.error),
+        set.status === 'done' && !k && h('span', { className:'flag' }, '. Keep at least one photo'), set.status === 'done' && !set.sure && h('span', { className:'flag' }, '. The model wasn’t sure'))),
+      free && h('div', { className:'row' },
+        h('span', { className:'pair' },
+          S.model && h('button', { className:'primary', disabled:S.running || S.trashing, 'data-focus':'ask', onclick:() => run(set) }, icon('wand'), set.status === 'done' ? 'Ask again' : 'Ask the model'),
+          h('button', { className:'second', disabled:S.trashing || (set.status === 'done' && !r), 'data-focus':'all', onclick:() => keepAll(set) }, icon('check'), 'Keep all')),
+        ready(set) && h('span', { className:'pair' }, h('button', { className:'danger', disabled:S.trashing, onclick:() => trash([set]) }, icon('trash'), `Trash ${r}`)))),
+    h('div', { className:'strip' }, h('div', {}, ...set.photos.map((p, i) => tile(set, p, i)))));
+}
+function drawSet(set) {
+  const old = $('set-' + (S.sets.indexOf(set) + 1));
+  if (old) {                      // stays put even when it no longer fits the filter, so nothing jumps while you work
+    const x = old.querySelector('.strip').scrollLeft, f = old.contains(document.activeElement) && document.activeElement.dataset.focus, now = card(set);
+    old.replaceWith(now); now.querySelector('.strip').scrollLeft = x;
+    if (f) now.querySelector(`[data-focus="${CSS.escape(f)}"]`)?.focus({ preventScroll:true });
+  }
+  drawFilters();
+}
+function drawList() {
+  const list = S.sets.filter(FILTERS[S.filter][1]);
+  $('sets').replaceChildren(...list.map(card));
+  $('empty').hidden = !S.album || list.length > 0;
+  if (S.sets.length) $('empty').textContent = 'No sets here';
+}
+function drawFilters() {
+  $('filters').hidden = !S.sets.length;
+  const f = $('filters').contains(document.activeElement);
+  $('filters').replaceChildren(...Object.entries(FILTERS).filter(([k, [, has]]) => k === 'all' || k === S.filter || S.sets.some(has)).map(([k, [name, has]]) => h('button', { 'aria-pressed':String(S.filter === k), onclick:() => { S.filter = k; drawFilters(); drawList(); } }, `${name} (${S.sets.filter(has).length})`)));
+  if (f) $('filters').querySelector('[aria-pressed=true]').focus();
+}
+function drawAll() { drawFilters(); drawList(); drawStatus(); }
+function drawStatus() {
+  const all = S.sets, done = all.filter(s => s.status === 'done' || s.status === 'trashed'), todo = all.filter(s => !done.includes(s)), go = all.filter(ready), pct = all.length ? Math.round(done.length / all.length * 100) : 0;
+  $('title').textContent = 'Similar photos' + (all.length ? ` (${all.length.toLocaleString()})` : '');
+  $('run').hidden = !all.length; $('bar').firstElementChild.style.width = pct + '%'; $('bar').setAttribute('aria-valuenow', pct);
+  const n = go.reduce((t, s) => t + out(s).length, 0), bytes = go.reduce((t, s) => t + out(s).reduce((a, p) => a + p.bytes, 0), 0);
+  const recent = S.times.slice(-15), each = recent.reduce((a, b) => a + b, 0) / recent.length, left = todo.reduce((t, s) => t + s.photos.length, 0) * each;
+  $('counts').replaceChildren(...[`${done.length} of ${plural(all.length, 'set')} chosen`, n && `${plural(n, 'photo')} to trash${bytes ? `, ${megabytes(bytes)}` : ''}`, S.running && recent.length && todo.length && `About ${clock(left)} left`].filter(Boolean).map(t => h('span', {}, t)));
+  if (S.running) document.title = `${done.length}/${all.length} Similar photos`;
+  $('start').replaceChildren(icon(S.running ? 'pause' : 'wand'), S.running ? (S.stop.signal.aborted ? 'Pausing…' : 'Pause') : S.model ? (done.length && todo.length ? 'Continue with the model' : 'Choose with the model') : 'Connect a model');
+  $('start').disabled = S.trashing || (S.running ? S.stop.signal.aborted : S.model && !todo.length);
+  $('trashAll').replaceChildren(icon('trash'), n ? `Trash ${n.toLocaleString()}` : 'Trash'); $('trashAll').disabled = !n || S.running || S.trashing;
+  $('undo').hidden = !S.undo.length; $('undo').disabled = S.trashing; $('export').hidden = !done.length;
+}
+
+/* ---------- choosing by hand ---------- */
+function flip(set, p) {
+  if (set.status === 'trashed' || set.status === 'running' || S.trashing) return;
+  if (set.status !== 'done') { set.marks = Object.fromEntries(set.photos.map(q => [q.id, { keep:true, why:'' }])); Object.assign(set, { status:'done', sure:true, error:'' }); }
+  const m = set.marks[p.id];
+  set.marks[p.id] = { keep:!m.keep, why:m.why, mine:!!m.why && !m.mine };
+  saveChoices(); drawSet(set); drawStatus();
+}
+function keepAll(set) {
+  for (const p of set.photos) { const m = set.marks[p.id]; if (!m || !m.keep) set.marks[p.id] = { keep:true, why:m?.why || '', mine:!!m?.why && !m.mine }; }
+  Object.assign(set, { status:'done', sure:true, error:'' }); saveChoices(); drawSet(set); drawStatus();
+}
+
+/* ---------- viewer ---------- */
+function view(set, i) { S.view = { set, i }; drawView(); if (!$('viewer').open) $('viewer').showModal(); }
+function drawView() {
+  const { set, i } = S.view, p = set.photos[i], m = set.marks[p.id];
+  $('vImg').src = photoUrl(p, 'preview'); $('vImg').alt = p.file; $('vCount').textContent = `${i + 1} / ${set.photos.length}`;
+  $('vWhy').textContent = m?.why || p.file; $('viewer').className = m ? (m.keep ? 'keep' : 'trash') : '';
+  $('vFlip').replaceChildren(icon(m && !m.keep ? 'trash' : 'check'), m && !m.keep ? 'Trash' : 'Keep'); $('vFlip').disabled = set.status === 'trashed' || set.status === 'running';
+  $('vOpen').href = '/photos/' + p.id;
+}
+function step(d) { const v = S.view; v.i = (v.i + d + v.set.photos.length) % v.set.photos.length; drawView(); }
+function vFlip() { const { set, i } = S.view; flip(set, set.photos[i]); drawView(); }
+$('viewer').addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === 'ArrowRight') step(1); else if (e.key === 'ArrowLeft') step(-1); else if (e.key.toLowerCase() === 'x') vFlip(); else return;
+  e.preventDefault();
+});
+
+/* ---------- trash and undo ---------- */
+function ask(title, text, yes) {
+  $('askTitle').textContent = title; $('askText').textContent = text; $('askYes').textContent = yes;
+  const d = $('ask'); d.returnValue = ''; d.showModal(); $('askNo').focus();
+  return new Promise(res => d.addEventListener('close', () => res(d.returnValue === 'yes'), { once:true }));
+}
+async function trashAll() {
+  const list = S.sets.filter(ready), n = list.reduce((t, s) => t + out(s).length, 0), unsure = list.filter(s => !s.sure).length;
+  if (n && await ask(`Move ${plural(n, 'photo')} to the trash?`, `From ${plural(list.length, 'set')}. They stay in Immich’s trash until it’s emptied there.${unsure ? ` The model wasn’t sure about ${plural(unsure, 'set')}.` : ''}`, 'Move to trash')) trash(list);
+}
+async function trash(list) {
+  if (S.trashing) return;
+  S.trashing = true; warn(''); drawStatus();
+  const batch = { sets:[], ids:[] }; let count = 0;
+  try {
+    await sameUser();
+    for (const set of list.filter(ready)) {
+      const ids = out(set).map(p => p.id);
+      for (let i = 0; i < ids.length; i += TRASH_BATCH) {
+        const part = ids.slice(i, i + TRASH_BATCH);
+        try { await moveToTrash(part); }
+        catch (e) { if (e.noAnswer) { batch.ids.push(...part); e.message += ' The last photos may have moved to the trash already. Undo puts them back.'; } throw e; }
+        batch.ids.push(...part); count += part.length;
+      }
+      set.status = 'trashed'; batch.sets.push(set); drawSet(set);
+    }
+  } catch (e) { warn(`${e.message}${count ? ` ${plural(count, 'photo')} had already moved to the trash.` : ''}`, e instanceof SignedOut); }
+  if (batch.ids.length) S.undo.push(batch);
+  S.trashing = false; saveChoices(); S.running ? drawStatus() : drawAll();
+  if (count) toast(`Moved ${plural(count, 'photo')} to trash`, { undo:true });
+}
+async function restore() {
+  const batch = S.undo.at(-1);
+  if (!batch || S.trashing) return;
+  S.trashing = true; warn(''); drawStatus();
+  try {
+    await sameUser(); await call('/api/trash/restore/assets', { method:'POST', body:{ ids:batch.ids } });
+    S.undo.pop(); batch.sets.forEach(s => { s.status = 'done'; }); toast(`Restored ${plural(batch.ids.length, 'photo')}`);
+  } catch (e) { warn(`Could not restore. The photos are still in Immich’s trash. ${e.message}`, e instanceof SignedOut); }
+  S.trashing = false; saveChoices(); S.running ? batch.sets.forEach(drawSet) : drawAll(); drawStatus();
+}
+function exportResults() {
+  const sets = S.sets.filter(s => s.status === 'done' || s.status === 'trashed').map(s => ({ set:S.sets.indexOf(s) + 1, status:s.status, sure:s.sure, photos:s.photos.map(p => ({ id:p.id, file:p.file, keep:s.marks[p.id].keep, reason:s.marks[p.id].why, changedByYou:!!s.marks[p.id].mine })) }));
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ album:S.album.name, sets }, null, 2)], { type:'application/json' }));
+  h('a', { href:url, download:'similar-photos-results.json' }).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/* ---------- wiring ---------- */
+$('theme').onclick = () => theme(true); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => theme());
+$('album').onchange = () => { $('find').disabled = !$('album').value; }; $('find').onclick = find;
+$('connect').onclick = () => connect($('model').value);
+$('start').onclick = () => { if (S.running) { S.stop.abort(); drawStatus(); } else if (!S.model) connect($('model').value); else run(); };
+$('trashAll').onclick = trashAll; $('undo').onclick = restore; $('export').onclick = exportResults;
+let llmWas = '';
+$('openOptions').onclick = () => { llmWas = $('llm').value; $('options').showModal(); };
+$('options').addEventListener('close', () => {
+  if (!S.me) return;
+  if ($('llm').value !== llmWas) { try { llm(); drawModel(false); } catch (e) { $('llm').value = llmWas; warn(e.message); } }
+  if (S.model) drawModel(true);
+  saveOptions(); drawAll();
+});
+$('forget').onclick = async () => {
+  if (S.running || S.trashing) return toast('Pause first', { bad:true });
+  store.forget(); S.sets.forEach(s => { if (s.status !== 'trashed') Object.assign(s, { status:'waiting', marks:{}, sure:true, error:'' }); }); drawAll(); toast('Choices forgotten');
+};
+$('vPrev').onclick = () => step(-1); $('vNext').onclick = () => step(1); $('vFlip').onclick = vFlip; $('vClose').onclick = () => $('viewer').close();
+addEventListener('beforeunload', e => { if (S.running || S.trashing) e.preventDefault(); });
+boot();

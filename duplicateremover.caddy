@@ -1,0 +1,84 @@
+# Import this inside the site block that already serves Immich, above its reverse_proxy line:
+#
+#   immich.example.com {
+#       import /srv/immich-cleaner/duplicateremover.caddy immich-server:2283 /srv/immich-cleaner
+#       reverse_proxy immich-server:2283
+#   }
+#
+# {args[0]} is Immich's address as Caddy reaches it. {args[1]} is this folder as Caddy sees it.
+# Needs Caddy 2.10 or newer.
+
+redir /tools/duplicateremover /tools/duplicateremover/
+
+handle_path /tools/duplicateremover/* {
+	route {
+		# What the page may do. It shares Immich's origin, so without connect-src it could call all of Immich's API.
+		# The sha256 value is the style block in web/signin.html and has to change with it.
+		header {
+			Content-Security-Policy "default-src 'none'; script-src {http.request.hostport}/tools/duplicateremover/; style-src {http.request.hostport}/tools/duplicateremover/ 'sha256-/9eJ0jXKF84fPbG+qM+HOiNuwtTRzCFQuYsIrwvUw/Q='; font-src {http.request.hostport}/tools/duplicateremover/; connect-src {http.request.hostport}/tools/duplicateremover/ {http.request.hostport}/api/users/me {http.request.hostport}/api/albums {http.request.hostport}/api/duplicates {http.request.hostport}/api/server/features {http.request.hostport}/api/search/metadata {http.request.hostport}/api/trash/restore/assets http://127.0.0.1:* http://localhost:*; img-src {http.request.hostport}/api/assets/ {http.request.hostport}/api/users/ {http.request.hostport}/icon.svg; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			Cache-Control no-store
+			Referrer-Policy same-origin
+			X-Content-Type-Options nosniff
+			X-Robots-Tag noindex
+			defer
+		}
+
+		# The only way the page can remove photos. Caddy writes the request body itself, always with force: false,
+		# so this can only ever move photos to Immich's trash. The pattern allows a list of quoted IDs and nothing else.
+		@trash {
+			method DELETE
+			path /trash
+			header_regexp ids X-Asset-Ids ^"[0-9a-f-]{36}"(,"[0-9a-f-]{36}")*$
+		}
+		handle @trash {
+			request_body {
+				set `{"ids":[{http.regexp.ids.0}],"force":false}`
+			}
+			rewrite * /api/assets
+			reverse_proxy {args[0]} {
+				header_up Content-Type application/json
+				header_up -X-Asset-Ids
+				header_up -X-Api-Key
+				header_up -Authorization
+			}
+		}
+
+		# Ask Immich who is visiting. Only a normal sign-in counts, not an API key or a shared link.
+		handle {
+			@read method GET HEAD
+			handle @read {
+				reverse_proxy {args[0]} {
+					method GET
+					rewrite /api/users/me?
+					header_up -X-Api-Key
+					header_up -Authorization
+					header_up -X-Immich-*
+
+					@yes status 200
+					handle_response @yes {
+						root * {args[1]}/web
+						file_server
+					}
+					@no status 401 403
+					handle_response @no {
+						@page path / /index.html
+						handle @page {
+							root * {args[1]}/web
+							rewrite * /signin.html
+							file_server {
+								status 401
+							}
+						}
+						handle {
+							respond "Sign in to Immich first" 401
+						}
+					}
+					handle_response {
+						respond "Immich is not available right now" 503
+					}
+				}
+			}
+			respond 405
+		}
+	}
+}
