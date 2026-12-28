@@ -160,7 +160,7 @@ function drawAvatar() {
 async function boot() {
   frame();
   try {
-    S.me = await sameUser(); drawAvatar();
+    S.me = await sameUser(); drawAvatar(); document.body.hidden = false;
     const old = store.read('options');
     for (const k of OPTIONS) if (old[k] != null) { const was = $(k).value; $(k).value = old[k]; if ($(k).selectedIndex === -1) $(k).value = was; }
     drawModel(false); if (old.connected) connect(old.model, true);   // only then: a first visit should not set off a permission question
@@ -169,7 +169,10 @@ async function boot() {
     $('album').disabled = false; if (albums.some(a => a.id === old.album)) $('album').value = old.album;
     $('find').disabled = !$('album').value;
     if ((await getJson('/api/server/features')).trash !== true) warn('The trash is turned off in Immich, so this tool can’t remove photos. You can still look for similar ones.');
-  } catch (e) { warn(e.message, e instanceof SignedOut); }
+  } catch (e) {
+    if (e instanceof SignedOut && !S.me) return location.replace(SIGN_IN);      // nothing has been shown yet; Immich's login leads back here
+    document.body.hidden = false; warn(e.message, e instanceof SignedOut);
+  }
 }
 
 /* ---------- find the sets ---------- */

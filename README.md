@@ -23,7 +23,7 @@ You need Immich behind Caddy 2.10 or newer (tested with 2.11), on `https://`, wi
        reverse_proxy immich-server:2283
    }
    ```
-3. Reload Caddy and open `https://immich.example.com/tools/cleaner/`.
+3. Check the file with `caddy validate`, reload Caddy, and open `https://immich.example.com/tools/cleaner/`.
 
 To uninstall, remove that line and the folder.
 
@@ -40,7 +40,7 @@ Your browser may ask whether the page can reach your local network. That is this
 - **Caddy writes the trash request itself**, always with `force: false`. The page sends only a list of photo IDs, and anything else is refused.
 - **A content security policy** limits the page to the few Immich addresses it needs. It can't reach Immich's delete, empty trash or album addresses, or any other website.
 - **It checks that Immich's trash is on** before every request. When it's off, Immich deletes for good.
-- **Visitors who aren't signed in** get a sign-in page and nothing else. API keys and shared links don't count as signed in.
+- **Immich checks every request**, as it always does. The page itself holds no photos or names, and sends anyone who isn't signed in to Immich's login.
 - Only your own photos are considered, not other people's in a shared album.
 
 Choices are saved in your browser, separately for each Immich user. You can clear them under Options.

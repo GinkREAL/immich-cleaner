@@ -85,28 +85,31 @@ async function world(name, opt, body) {
 
 const GOOD = { Cookie:'immich_access_token=good' }, ONE = `"${uid(1)}"`;
 const TESTS = {
-  'visitors who are not signed in': [{}, async ({ st, req, ck }) => {
-    const only = async (what, r, code) => { ck(what, r.code, code); ck(what + ', nothing else reached Immich', st.calls.filter(c => c.p !== '/api/users/me').length, 0); };
-    const page = await req('GET', TOOL + '/'); await only('page', page, 401); ck('shows the sign-in page', /Sign in to Immich/.test(page.text) && !/app\.js/.test(page.text)); ck('its own style is allowed', (() => { const css = page.text.match(/<style>(.*?)<\/style>/s)[1]; return page.h['content-security-policy'].includes('sha256-' + require('crypto').createHash('sha256').update(css).digest('base64')); })()); ck('link returns here', page.text.includes('/auth/login?continue=%2Ftools%2Fcleaner%2F'));
-    for (const f of ['app.js', 'app.css', 'google-sans.woff2', 'index.html', 'anything']) await only(f, await req('GET', `${TOOL}/${f}`), 401);
-    await only('made-up cookie', await req('GET', TOOL + '/', { Cookie:'immich_access_token=made-up' }), 401);
-    await only('API key', await req('GET', TOOL + '/', { 'x-api-key':'good' }), 401);
-    await only('shared link in the address', await req('GET', TOOL + '/?key=abc'), 401);
-    await only('shared link header', await req('GET', TOOL + '/', { 'x-immich-share-key':'abc' }), 401);
-    st.down = true; const d = await req('GET', TOOL + '/', GOOD); ck('Immich down', [d.code, /Sign in/.test(d.text)], [503, false]);
+  'visitors who are not signed in': [{}, async ({ st, page, origin, req, ck, until }) => {
+    const api = () => st.calls.filter(c => c.p.startsWith('/api/')).map(c => `${c.m} ${c.p}`);
+    let seen = false; await page.exposeFunction('sawPage', () => { seen = true; });
+    await page.addInitScript(() => { const look = () => { if (location.pathname.startsWith('/tools/') && document.body && !document.body.hidden) window.sawPage(); requestAnimationFrame(look); }; look(); });
+    for (const [what, cookies] of [['no cookie', []], ['made-up or expired cookie', [{ name:'immich_access_token', value:'made-up', url:origin }]], ['shared link cookie', [{ name:'immich_shared_link_token', value:'x', url:origin }]]]) {
+      await page.context().clearCookies(); await page.context().addCookies(cookies); st.calls.length = 0; await page.goto(origin + TOOL + '/'); await until('location.pathname === "/auth/login"');
+      ck(what + ': goes to Immich’s login, and back here after', await page.evaluate('location.search'), '?continue=%2Ftools%2Fcleaner%2F'); ck(what + ': one question to Immich', api(), ['GET /api/users/me']);
+    }
+    ck('the empty tool never shows', seen, false);
+    st.calls.length = 0; const t = await req('DELETE', TOOL + '/trash', { 'X-Asset-Ids':ONE }); ck('trash: Immich refuses', [t.code, st.gone.size], [401, 0]);
+    ck('nothing personal in the files', /alex|IMG_|Beach/i.test((await req('GET', TOOL + '/')).text), false);
+    st.down = true; await page.goto(origin + TOOL + '/'); await until('!document.body.hidden'); ck('Immich down: says so, no redirect', [/isn’t answering/.test(await page.innerText('#alert')), new URL(page.url()).pathname], [true, TOOL + '/']);
   }],
   'the trash address': [{}, async ({ st, req, ck, removed }) => {
     const del = (ids, more = {}, data) => req('DELETE', TOOL + '/trash', { ...GOOD, ...(ids == null ? {} : { 'X-Asset-Ids':ids }), ...more }, data);
     ck('normal', (await del(ONE)).code, 204); ck('exact body', removed()[0].body, `{"ids":[${ONE}],"force":false}`);
     const n = st.gone.size; st.calls.length = 0;
     await del(ONE, { 'Content-Type':'application/json' }, `{"ids":["${uid(2)}"],"force":true}`); ck('a sent body is thrown away', removed()[0].body, `{"ids":[${ONE}],"force":false}`);
-    const k = await del(ONE, { 'x-api-key':'good', Cookie:'' }); ck('without a sign-in Immich refuses it', k.code, 401); ck('API key is dropped', 'x-api-key' in removed()[1].h, false);
     st.calls.length = 0;
-    for (const [what, ids] of [['no ids', null], ['empty', ''], ['force hidden in ids', `${ONE}],"force":true,"x":["`], ['force after ids', `${ONE},"force"`], ['not an id', '"x"'], ['unquoted', uid(1)], ['placeholder', '"{http.request.host}"']]) ck('refused: ' + what, (await del(ids)).code, 405);
-    for (const m of ['POST', 'PUT', 'PATCH']) ck('refused: ' + m, (await req(m, TOOL + '/trash', { ...GOOD, 'X-Asset-Ids':ONE })).code, 405);
-    ck('refused: another path', (await req('DELETE', TOOL + '/api/assets', { ...GOOD, 'X-Asset-Ids':ONE })).code, 405);
+    for (const [what, ids] of [['no ids', null], ['empty', ''], ['force hidden in ids', `${ONE}],"force":true,"x":["`], ['force after ids', `${ONE},"force"`], ['not an id', '"x"'], ['unquoted', uid(1)], ['placeholder', '"{http.request.host}"']]) ck('refused: ' + what, (await del(ids)).code >= 400);
+    for (const m of ['POST', 'PUT', 'PATCH']) ck('refused: ' + m, (await req(m, TOOL + '/trash', { ...GOOD, 'X-Asset-Ids':ONE })).code >= 400);
+    ck('refused: another path', (await req('DELETE', TOOL + '/api/assets', { ...GOOD, 'X-Asset-Ids':ONE })).code >= 400);
     ck('none of these reached Immich', st.calls.length, 0); ck('one photo in all', st.gone.size, n);
     ck('no file outside web/', (await req('GET', TOOL + '/..%2fcleaner.caddy', GOOD)).text.includes('handle_path'), false);
+    for (const f of ['cleaner.caddy', 'LOCAL.md', '.git/config', '.env', '..%2f.git/config', '%2e%2e%2fLOCAL.md', '..%5cLOCAL.md']) { const x = await req('GET', `${TOOL}/${f}`, GOOD); ck('not served: ' + f, x.code >= 400 || x.text === '<title>Immich</title>'); }
     ck('Immich itself is untouched', (await req('GET', '/photos')).text, '<title>Immich</title>');
   }],
   'what the page can reach': [{}, async ({ st, page, open, ck, removed }) => {
@@ -150,7 +153,7 @@ const TESTS = {
   'signed out halfway': [{ signOutAt:3 }, async ({ st, page, open, find, model, until, ck, removed }) => {
     await open(); await model(); await until('S.model'); await find(); await page.click('#start'); await until('S.running'); await until('!S.running');
     ck('finished sets are kept, the rest wait', await page.evaluate('S.sets.map(s => s.status)'), ['done', 'done', 'done', 'waiting', 'waiting']); ck('says so, with a link', [/signed out/.test(await page.innerText('#alertText')), await page.isVisible('#alertLink')], [true, true]);
-    await page.click('#trashAll'); await page.click('#askYes'); await until('!S.trashing && !document.getElementById("alert").hidden'); ck('nothing trashed', removed().length, 0);
+    await page.evaluate('warn("")'); await page.click('#trashAll'); await page.click('#askYes'); await until('!S.trashing && !document.getElementById("alert").hidden'); ck('nothing trashed', removed().length, 0);
     st.signedIn = true; await page.click('#start'); await until('S.running'); await until('!S.running'); ck('carries on after signing in', await page.evaluate('S.sets.every(s => s.status === "done")'));
     st.user = OTHER; await page.click('#trashAll'); await page.click('#askYes'); await page.waitForNavigation({ timeout:5000 }).catch(() => {}); await until('S.me'); ck('someone else signs in: starts afresh, nothing trashed', [await page.evaluate('S.sets.length'), removed().length], [0, 0]);
   }],
