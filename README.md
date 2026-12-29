@@ -4,7 +4,8 @@ Finds bursts of similar photos in an [Immich](https://immich.app) album, helps y
 
 It is a static page that Caddy serves from Immich's own address, at `/tools/cleaner/`. It uses your Immich sign-in, so there is no API key and nothing new to run.
 
-- **Bring your own model, if you like.** A vision model on the computer you browse from can suggest what to keep, with a reason for each photo. Without one, you choose by hand.
+- **You pick, the AI picks, or both.** Pick by hand, let the AI pick and check its reasons, or both pick separately and then compare. In that last mode its picks stay hidden until you ask, so they don't sway yours.
+- **Bring your own AI.** It is a vision model that runs on the computer you browse from. Picking by hand needs none.
 - **Photos stay with you.** They go from Immich to your browser, and to that model if you connect one. Nowhere else.
 - **Trash only.** It can't delete permanently. Emptying the trash happens in Immich.
 
@@ -43,7 +44,7 @@ Your browser may ask whether the page can reach your local network. That is this
 - **Immich checks every request**, as it always does. The page itself holds no photos or names, and sends anyone who isn't signed in to Immich's login.
 - Only your own photos are considered, not other people's in a shared album.
 
-Choices are saved in your browser, separately for each Immich user. You can clear them under Options.
+Your picks and the AI's are saved in your browser, separately for each Immich user. You can clear them under Options.
 
 ## Test
 

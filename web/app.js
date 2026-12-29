@@ -51,8 +51,29 @@ const ICONS = {
   link:'M4,1C2.89,1 2,1.89 2,3V7C2,8.11 2.89,9 4,9H1V11H13V9H10C11.11,9 12,8.11 12,7V3C12,1.89 11.11,1 10,1H4M4,3H10V7H4V3M3,13V18L3,20H10V18H5V13H3M14,13C12.89,13 12,13.89 12,15V19C12,20.11 12.89,21 14,21H11V23H23V21H20C21.11,21 22,20.11 22,19V15C22,13.89 21.11,13 20,13H14M14,15H20V19H14V15Z',
 };
 
-const S = { me:null, albums:[], pick:'', album:null, sets:[], model:false, last:{ connected:false, model:'' }, finding:false, running:false, trashing:false, leaving:false, stop:null, filter:'all', times:[], undo:[], view:null };
+const S = { me:null, albums:[], pick:'', album:null, sets:[], model:false, last:{ connected:false, model:'' }, mode:'me', compare:false, finding:false, running:false, trashing:false, leaving:false, stop:null, filter:'all', times:[], undo:[], view:null };
 const $ = id => document.getElementById(id);
+
+// A set keeps your picks and the AI's apart. Which of the two counts depends on who picks: S.mode is 'me', 'ai' or 'both'.
+class PhotoSet {
+  constructor(photos) {
+    this.photos = photos; this.key = photos.map(p => p.id.slice(0, 13)).sort().join(' ');
+    this.forget(); this.final = null;             // final: the picks that were carried out, once it is trashed
+  }
+  forget() { Object.assign(this, { me:null, was:null, ai:null, hand:false, sure:true, busy:false, error:'', aiError:'' }); }   // hand: AI mode, but picked by you because the AI had not
+  get marks() { return this.final || (S.mode === 'ai' ? this.ai : this.me) || {}; }
+  get status() {
+    if (this.final) return 'trashed';
+    if (S.mode !== 'ai') return this.me ? 'done' : 'waiting';
+    return this.busy ? 'running' : this.ai ? 'done' : this.aiError ? 'error' : 'waiting';
+  }
+}
+const allKept = set => Object.fromEntries(set.photos.map(p => [p.id, { keep:true, why:'' }]));
+const aiPicked = set => !!set.ai && !set.hand;
+const aiMissing = set => !set.final && !aiPicked(set) && !(S.mode === 'ai' && set.hand);
+const aiSays = (set, p) => { const m = aiPicked(set) && set.ai[p.id]; return m ? { keep:m.mine ? !m.keep : m.keep, why:m.why } : null; };      // before you changed anything
+const blind = () => S.mode === 'both' && !S.compare;      // the AI's picks stay hidden, so that yours are your own
+const differ = set => set.me && aiPicked(set) && !set.final ? set.photos.filter(p => set.me[p.id].keep !== aiSays(set, p).keep) : [];
 
 /* ---------- small helpers ---------- */
 function icon(name) {
@@ -86,7 +107,7 @@ function toast(text, { bad = false, undo = null } = {}) {      // undo: the batc
 
 /* ---------- talking to Immich ---------- */
 class Fatal extends Error {}      // stops the whole run, not only one set
-class SignedOut extends Fatal { constructor() { super('You were signed out of Immich. Your choices are safe. Sign in, then come back here and continue.'); } }
+class SignedOut extends Fatal { constructor() { super('You were signed out of Immich. Your picks are safe. Sign in, then come back here and continue.'); } }
 
 async function call(path, { method = 'GET', body, headers = {}, signal } = {}) {
   let r;
@@ -137,13 +158,13 @@ const store = {
 };
 function saveChoices() {
   const what = 'album-' + S.album.id, all = store.read(what);      // sets from other grouping options stay, for when you change back
-  for (const s of S.sets) if (s.status === 'done') all[s.key] = { marks:s.marks, sure:s.sure }; else if (s.status !== 'running') delete all[s.key];
+  for (const s of S.sets) if (!s.final && (s.me || s.ai)) all[s.key] = { me:s.me, ai:s.ai, sure:s.sure, hand:s.hand }; else delete all[s.key];
   const ok = store.write(what, all);
-  if (!ok && !S.full) toast('This browser’s storage is full, so your choices are not being saved. They are lost when you close this page.', { bad:true });
+  if (!ok && !S.full) toast('This browser’s storage is full, so your picks are not being saved. They are lost when you close this page.', { bad:true });
   S.full = !ok;
 }
 const OPTIONS = ['how', 'gap', 'alike', 'llm', 'effort', 'detail', 'maxKeep', 'criteria'];
-function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:S.pick }); }
+function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:S.pick, mode:S.mode }); }
 
 /* ---------- start-up ---------- */
 function theme(flip) {            // shares Immich's own light or dark setting
@@ -209,7 +230,8 @@ async function boot() {
     const old = store.read('options');
     for (const k of OPTIONS) if (old[k] != null) { const was = $(k).value; $(k).value = old[k]; if ($(k).selectedIndex === -1) $(k).value = was; }
     S.last = { connected:!!old.connected, model:old.model || '' };
-    drawModel(false); if (S.last.connected) connect(true);   // only then: a first visit should not set off a permission question
+    S.mode = old.mode || (old.connected ? 'ai' : 'me');      // whoever used the AI before there was a choice keeps it
+    drawMode(); drawModel(false); if (S.last.connected && S.mode !== 'me') connect(true);   // only then: a first visit should not set off a permission question
     S.albums = (await getJson('/api/albums')).sort((a, b) => newest(b) - newest(a) || a.albumName.localeCompare(b.albumName));
     if (S.albums.some(a => a.id === old.album)) S.pick = old.album;
     drawPicked(); $('album').disabled = !S.albums.length; $('find').disabled = !S.pick;
@@ -276,16 +298,17 @@ async function find() {
     if (how !== 'immich') for (const [a, b] of await pairsByTime([...album.values()])) join(a, b);
     const groups = new Map();
     for (const a of album.values()) { const k = top(a.id); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
-    S.album = picked; S.sets = []; S.times = []; S.filter = 'all';
+    S.album = picked; S.sets = []; S.times = []; S.filter = 'all'; S.compare = false;
     const saved = store.read('album-' + picked.id), order = (a, b) => String(a.localDateTime).localeCompare(String(b.localDateTime)) || a.id.localeCompare(b.id);
     for (const g of [...groups.values()].filter(g => g.length > 1).map(g => g.sort(order)).sort((a, b) => order(a[0], b[0]))) {
       const photos = g.map(a => ({ id:a.id, hash:a.thumbhash, file:a.originalFileName, bytes:a.exifInfo?.fileSizeInByte || 0, fav:!!a.isFavorite, edited:!!a.isEdited, pixels:a.width * a.height || 0, dims:a.width && a.height ? `${a.width} × ${a.height}` : '', when:Date.parse(a.localDateTime) || 0 }));
-      const set = { key:photos.map(p => p.id.slice(0, 13)).sort().join(' '), photos, status:'waiting', marks:{}, sure:true, error:'' }, old = saved[set.key];
-      if (old && photos.every(p => old.marks[p.id])) Object.assign(set, { status:'done', marks:keepFavorites(photos, old.marks), sure:old.sure });
+      const set = new PhotoSet(photos); let old = saved[set.key]; const whole = m => m && photos.every(p => m[p.id]) ? m : null;
+      if (old?.marks) old = Object.values(old.marks).some(m => m.why) ? { ai:old.marks, sure:old.sure } : { me:old.marks };      // saved before picks were kept apart
+      if (old) { set.me = whole(old.me); set.ai = whole(old.ai) && keepFavorites(photos, old.ai); set.sure = old.sure !== false; set.hand = !!old.hand; }
       S.sets.push(set);
     }
     const n = S.sets.reduce((t, s) => t + s.photos.length, 0), back = S.sets.filter(s => s.status === 'done').length;
-    say(`${S.sets.length ? `${plural(n, 'photo')} in ${plural(S.sets.length, 'set')}, out of ${total.toLocaleString()} in the album.` : ''}${back ? ` ${plural(back, 'set')} already chosen last time.` : ''}${others ? ` Left out ${plural(others, 'photo')} that belong${others === 1 ? 's' : ''} to other people.` : ''}`.trim());
+    say(`${S.sets.length ? `${plural(n, 'photo')} in ${plural(S.sets.length, 'set')}, out of ${total.toLocaleString()} in the album.` : ''}${back ? ` ${plural(back, 'set')} already picked last time.` : ''}${others ? ` Left out ${plural(others, 'photo')} that belong${others === 1 ? 's' : ''} to other people.` : ''}`.trim());
     $('empty').textContent = 'No similar photos found. Under Options, try a longer gap or a looser match.';
   } catch (e) { say(''); warn(e.message, e instanceof SignedOut); }
   S.finding = false; $('album').disabled = $('find').disabled = false; drawAll();
@@ -324,7 +347,7 @@ async function connect(quiet = false) {
 function drawModel(ok, bad = false) {
   S.model = ok; $('modelDot').className = 'dot' + (ok ? ' ok' : bad ? ' bad' : '');
   $('modelName').textContent = ok ? $('model').value : bad ? 'Model not reachable' : 'No model connected';
-  $('modelHint').textContent = ok ? 'Running on this computer' : 'Optional. A vision model on this computer can suggest which photos to keep. You can also choose by hand.';
+  $('modelHint').textContent = ok ? 'Running on this computer' : 'The AI is a vision model that runs on this computer. Your photos go nowhere else.';
   $('connect').lastChild.textContent = ok ? 'Check again' : 'Connect';
 }
 async function picture(p) {
@@ -406,7 +429,7 @@ Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"sure":true}
 }
 // Favorites are only rejected by you: a rejection with a reason that you didn't change came from the model.
 function keepFavorites(photos, marks) {
-  for (const p of photos) { const m = marks[p.id]; if (p.fav && !m.keep && m.why && !m.mine) marks[p.id] = { keep:true, why:`Kept because it’s a favorite. The model said: ${m.why}` }; }
+  for (const p of photos) { const m = marks[p.id]; if (p.fav && !m.keep && m.why && !m.mine) marks[p.id] = { keep:true, why:`Kept because it’s a favorite. The AI said: ${m.why}` }; }
   return marks;
 }
 async function judge(set, signal) {
@@ -428,7 +451,7 @@ async function judge(set, signal) {
 
 /* ---------- the run ---------- */
 async function run(only) {
-  const list = only ? [only] : [...S.sets.filter(s => s.status === 'waiting'), ...S.sets.filter(s => s.status === 'error')];      // failed ones last, so they can't block the rest
+  const list = only ? [only] : [...S.sets.filter(s => aiMissing(s) && !s.aiError), ...S.sets.filter(s => aiMissing(s) && s.aiError)];      // failed ones last, so they can't block the rest
   if (!list.length || S.finding || S.running || S.trashing) return;
   if (!S.model) { await connect(); if (!S.model) return; }
   S.running = true; S.stop = new AbortController(); const { signal } = S.stop;
@@ -436,25 +459,24 @@ async function run(only) {
   let failed = 0, stopped = false; S.smaller = new Set();
   for (const set of list) {
     if (signal.aborted) break;
-    if (set.status === 'trashed' || (!only && set.status === 'done')) continue;      // handled by hand while the model was busy
-    const before = { status:set.status, marks:set.marks, sure:set.sure, error:set.error };
-    Object.assign(set, { status:'running', error:'' }); drawSet(set); drawStatus();
-    $('thoughts').textContent = ''; $('liveTitle').textContent = `Looking at set ${S.sets.indexOf(set) + 1}, ${plural(set.photos.length, 'photo')}`;
+    if (set.final || (!only && !aiMissing(set))) continue;      // handled by hand while the AI was busy
+    set.busy = true; set.aiError = ''; drawSet(set); drawStatus();
+    $('thoughts').textContent = ''; $('liveTitle').textContent = `The AI is looking at set ${S.sets.indexOf(set) + 1}, ${plural(set.photos.length, 'photo')}`;
     $('liveStrip').replaceChildren(...set.photos.map(p => h('img', { src:photoUrl(p), alt:'' })));
     const t0 = performance.now();
     try {
       await sameUser();
-      Object.assign(set, await judge(set, signal), { status:'done' }); failed = 0;
+      const { marks, sure } = await judge(set, signal); Object.assign(set, { ai:marks, sure, hand:false }); failed = 0;
       S.times.push((performance.now() - t0) / 1000 / set.photos.length); saveChoices();
     } catch (e) {
-      if (signal.aborted) Object.assign(set, before);
-      else if (e instanceof Fatal) { Object.assign(set, before); warn(e.message, e instanceof SignedOut); stopped = true; }
-      else { Object.assign(set, before.status === 'done' ? before : { status:'error' }, { error:e.message }); if (++failed === 3) { warn('Stopped after three failed sets in a row. The last one: ' + e.message); stopped = true; } }
+      if (signal.aborted) {}
+      else if (e instanceof Fatal) { warn(e.message, e instanceof SignedOut); stopped = true; }
+      else { set.aiError = e.message; if (++failed === 3) { warn('Stopped after three failed sets in a row. The last one: ' + e.message); stopped = true; } }
     }
-    drawSet(set); drawStatus();
+    set.busy = false; drawSet(set); drawStatus();
     if (stopped) break;
   }
-  if (!only && !signal.aborted && !stopped) toast('Finished. Look through the sets and change anything you disagree with.');
+  if (!only && !signal.aborted && !stopped) toast(blind() ? 'The AI has picked. Finish your own picks, then compare.' : 'Finished. Look through the sets and change anything you disagree with.');
   if (S.smaller.size) toast(`${plural(S.smaller.size, 'photo')} went at preview size, because Immich has no full-size version. An admin can turn that on in Immich’s image settings.`);
   S.running = false; S.stop = null; $('live').hidden = true; $('album').disabled = $('find').disabled = false;
   document.title = 'Similar photos'; refresh();
@@ -463,35 +485,42 @@ async function run(only) {
 /* ---------- drawing ---------- */
 const out = s => s.photos.filter(p => s.marks[p.id] && !s.marks[p.id].keep);
 const kept = s => s.photos.filter(p => s.marks[p.id]?.keep);
-const ready = s => s.status === 'done' && out(s).length > 0 && kept(s).length > 0;
+const ready = s => !blind() && s.status === 'done' && out(s).length > 0 && kept(s).length > 0;
+const problem = s => s.error || (S.mode !== 'me' && !s.final && s.aiError) || '';
+const unsure = s => !s.sure && aiPicked(s) && !s.final && (S.mode === 'ai' || S.compare);
 const FILTERS = {
-  all:['All', () => true], waiting:['Not chosen yet', s => s.status === 'waiting' || s.status === 'running'], ready:['Ready to trash', ready],
-  look:['Worth a look', s => !!s.error || (s.status === 'done' && (!s.sure || !kept(s).length))], clean:['Keeping all', s => s.status === 'done' && !out(s).length], trashed:['Trashed', s => s.status === 'trashed'],
+  all:['All', () => true], waiting:['Not picked yet', s => s.status === 'waiting' || s.status === 'running'], ready:['Ready to trash', ready], differ:['You differ', s => S.compare && differ(s).length > 0],
+  look:['Worth a look', s => !!problem(s) || unsure(s) || (s.status === 'done' && !kept(s).length)], clean:['Keeping all', s => s.status === 'done' && !out(s).length], trashed:['Trashed', s => s.status === 'trashed'],
 };
 function tile(set, p, i) {
-  const m = set.marks[p.id], fixed = set.status === 'trashed' || set.status === 'running';
-  const label = m ? (m.keep ? 'Keep' : set.status === 'trashed' ? 'In the trash' : 'Trash') : '';
-  return h('div', { className:'photo' + (m ? (m.keep ? ' keep' : ' trash') : '') },
+  const m = set.marks[p.id], fixed = set.status === 'trashed' || set.status === 'running', ai = S.compare && !set.final ? aiSays(set, p) : null, apart = !!(ai && m && ai.keep !== m.keep);
+  const say = keep => keep ? 'Keep' : 'Trash', chip = (text, keep) => h('span', { className:'chip' + (keep ? ' yes' : '') }, text);
+  const chips = ai ? (m && !apart ? [chip(`Both: ${say(m.keep).toLowerCase()}`, m.keep)] : [chip(`AI: ${say(ai.keep).toLowerCase()}`, ai.keep), m && chip(`You: ${say(m.keep).toLowerCase()}`, m.keep)])
+    : [m && chip(m.keep || !set.final ? say(m.keep) : 'In the trash', m.keep)];
+  const why = ai ? ai.why : m?.why, by = ai ? 'The AI said:' : m?.mine ? 'You changed this. The AI said:' : '';
+  return h('div', { className:'photo' + (m ? (m.keep ? ' keep' : ' trash') : '') + (apart ? ' differ' : '') },
     h('div', { className:'shot' },
       h('button', { className:'pick', disabled:fixed, 'aria-pressed':String(!m || m.keep), 'aria-label':`Keep ${p.file}`, 'data-focus':p.id, onclick:() => flip(set, p) },
-        h('img', { src:photoUrl(p), loading:'lazy', alt:'', draggable:false }), label && h('span', { className:'chip' }, label)),
+        h('img', { loading:'lazy', src:photoUrl(p), alt:'', draggable:false }), ...chips),
       h('button', { className:'icon zoom', title:'View', 'aria-label':`View ${p.file}`, onclick:() => view(set, i) }, icon('zoom')),
       p.fav && h('span', { className:'fav', title:'Favorite' }, icon('heart'))),
     h('div', { className:'info' },
-      m?.why && h('p', {}, m.mine && h('small', {}, 'You changed this. The model said:'), m.why),
+      why && h('p', {}, by && h('small', {}, by), why),
       ...[['file', p.file], ['size', p.bytes && megabytes(p.bytes)], ['dims', p.dims], ['clock', p.when && new Date(p.when).toLocaleString(undefined, { timeZone:'UTC', dateStyle:'medium', timeStyle:'medium' })]].filter(x => x[1]).map(([i, t]) => h('div', {}, icon(i), h('span', {}, t)))));
 }
 function card(set) {
-  const n = S.sets.indexOf(set) + 1, r = out(set).length, k = kept(set).length, free = set.status !== 'trashed' && set.status !== 'running';
-  const text = { waiting:'Not chosen yet', running:'Looking…', error:'', trashed:`${plural(r, 'photo')} moved to trash`, done:r ? `Keep ${k}, trash ${r}` : 'Keeping all' }[set.status];
-  return h('article', { className:'set ' + set.status, id:'set-' + n },
+  const n = S.sets.indexOf(set) + 1, r = out(set).length, k = kept(set).length, { status } = set, free = status !== 'trashed' && status !== 'running', d = differ(set).length, picked = aiPicked(set);
+  const facts = [{ waiting:S.mode === 'ai' ? 'Not picked yet' : 'You haven’t picked yet', running:'The AI is looking…', error:'', trashed:`${plural(r, 'photo')} moved to trash`, done:r ? `Keep ${k}, trash ${r}` : 'Keeping all' }[status]];
+  if (S.mode === 'both' && !set.final) facts.push(set.busy ? 'The AI is looking…' : !picked ? 'No AI picks yet' : !S.compare ? 'The AI has picked' : !set.me ? '' : d ? `You differ on ${plural(d, 'photo')}` : 'You agree');
+  const flags = [problem(set), status === 'done' && !k && 'Keep at least one photo', unsure(set) && 'The AI wasn’t sure'];
+  return h('article', { className:'set ' + status, id:'set-' + n },
     h('div', { className:'head' },
-      h('div', {}, h('div', { className:'medium' }, `Set ${n}`), h('div', { className:'small muted' }, text, set.error && h('span', { className:'flag' }, (text ? '. ' : '') + set.error),
-        set.status === 'done' && !k && h('span', { className:'flag' }, '. Keep at least one photo'), set.status === 'done' && !set.sure && h('span', { className:'flag' }, '. The model wasn’t sure'))),
+      h('div', {}, h('div', { className:'medium' }, `Set ${n}`), h('div', { className:'small muted' }, facts.filter(Boolean).join(' • '), ...flags.filter(Boolean).map((f, i) => h('span', { className:'flag' }, (i || facts.some(Boolean) ? ' • ' : '') + f)))),
       free && h('div', { className:'row' },
+        S.compare && picked && (d > 0 || !set.me) ? h('button', { className:'ghost', 'data-focus':'take', onclick:() => takeAi(set) }, icon('wand'), 'Use the AI’s picks') : S.compare && set.was && h('button', { className:'ghost', 'data-focus':'take', onclick:() => takeMine(set) }, icon('undo'), 'Back to mine'),
         h('span', { className:'pair' },
-          S.model && h('button', { className:'primary', disabled:S.running, 'data-focus':'ask', onclick:() => run(set) }, icon('wand'), set.status === 'done' ? 'Ask again' : 'Ask the model'),
-          h('button', { className:'second', disabled:set.status === 'done' && !r, 'data-focus':'all', onclick:() => keepAll(set) }, icon('check'), 'Keep all')),
+          S.mode !== 'me' && S.model && !(blind() && picked) && h('button', { className:'primary', disabled:S.running, 'data-focus':'ask', onclick:() => run(set) }, icon('wand'), picked ? 'Ask again' : 'Ask the AI'),
+          h('button', { className:'second', disabled:status === 'done' && !r, 'data-focus':'all', onclick:() => keepAll(set) }, icon('check'), 'Keep all')),
         ready(set) && h('span', { className:'pair' }, h('button', { className:'danger', onclick:() => trash([set]) }, icon('trash'), `Trash ${r}`)))),
     h('div', { className:'strip' }, h('div', {}, ...set.photos.map((p, i) => tile(set, p, i)))));
 }
@@ -535,32 +564,56 @@ function drawFilters() {
 }
 function drawAll() { drawFilters(); drawList(); drawStatus(); }
 function drawStatus() {
-  const all = S.sets, done = all.filter(s => s.status === 'done' || s.status === 'trashed'), todo = all.filter(s => !done.includes(s)), go = all.filter(ready), pct = all.length ? Math.round(done.length / all.length * 100) : 0;
+  const all = S.sets, N = plural(all.length, 'set'), done = all.filter(s => s.status === 'done' || s.status === 'trashed'), todo = all.filter(aiMissing), go = all.filter(ready), pct = all.length ? Math.round(done.length / all.length * 100) : 0;
   $('title').textContent = 'Similar photos' + (all.length ? ` (${all.length.toLocaleString()})` : '');
-  $('run').hidden = !all.length && !S.undo.length; $('actions').hidden = $('bar').hidden = !all.length; $('sets').inert = S.finding || S.trashing;
+  $('run').hidden = !all.length && !S.undo.length; $('actions').hidden = $('bar').hidden = !all.length; $('sets').inert = S.finding || S.trashing; $('modes').disabled = S.finding || S.running || S.trashing;
   $('bar').firstElementChild.style.width = pct + '%'; $('bar').setAttribute('aria-valuenow', pct);
   const n = go.reduce((t, s) => t + out(s).length, 0), bytes = go.reduce((t, s) => t + out(s).reduce((a, p) => a + p.bytes, 0), 0);
   const recent = S.times.slice(-15), each = recent.reduce((a, b) => a + b, 0) / recent.length, left = todo.reduce((t, s) => t + s.photos.length, 0) * each;
-  $('counts').replaceChildren(...[all.length ? `${done.length} of ${plural(all.length, 'set')} chosen` : 'Your last change can still be undone', n && `${plural(n, 'photo')} to trash${bytes ? `, ${megabytes(bytes)}` : ''}`, S.running && recent.length && todo.length && `About ${clock(left)} left`].filter(Boolean).map(t => h('span', {}, t)));
-  if (S.running) document.title = `${done.length}/${all.length} Similar photos`;
-  $('start').replaceChildren(icon(S.running ? 'pause' : 'wand'), S.running ? (S.stop.signal.aborted ? 'Pausing…' : 'Pause') : S.model ? (done.length && todo.length ? 'Continue with the model' : 'Choose with the model') : 'Connect a model');
+  const apart = all.filter(s => differ(s).length), both = S.mode === 'both';
+  $('counts').replaceChildren(...[!all.length ? 'Your last change can still be undone' : both ? `You: ${done.length} of ${N}` : `${done.length} of ${N} picked`, both && all.length && `AI: ${all.filter(aiPicked).length} of ${N}`,
+    S.compare && (apart.length ? `You differ on ${plural(apart.reduce((t, s) => t + differ(s).length, 0), 'photo')} in ${plural(apart.length, 'set')}` : all.some(s => s.me && aiPicked(s)) && 'You agree on everything you both picked'),
+    n && `${plural(n, 'photo')} to trash${bytes ? `, ${megabytes(bytes)}` : ''}`, S.running && recent.length && todo.length && `AI: about ${clock(left)} left`].filter(Boolean).map(t => h('span', {}, t)));
+  if (S.running) document.title = `${all.length - todo.length}/${all.length} Similar photos`;
+  $('start').hidden = S.mode === 'me'; $('liveStrip').hidden = $('thoughts').hidden = blind();
+  $('start').replaceChildren(icon(S.running ? 'pause' : 'wand'), S.running ? (S.stop.signal.aborted ? 'Pausing…' : 'Pause the AI') : S.model ? 'Let the AI pick' : 'Connect a model');
   $('start').disabled = S.finding || S.trashing || (S.running ? S.stop.signal.aborted : S.model && !todo.length);
-  $('trashAll').replaceChildren(icon('trash'), n ? `Trash ${n.toLocaleString()}` : 'Trash'); $('trashAll').disabled = !n || S.finding || S.running || S.trashing;
+  $('compare').hidden = !both; $('compare').disabled = !done.length || S.finding || S.trashing; $('compare').replaceChildren(S.compare ? 'Back to picking' : 'Compare');
+  $('trashAll').hidden = blind(); $('trashAll').replaceChildren(icon('trash'), n ? `Trash ${n.toLocaleString()}` : 'Trash'); $('trashAll').disabled = !n || S.finding || S.running || S.trashing;
   $('undo').hidden = !S.undo.length; $('undo').disabled = S.trashing; $('export').hidden = !done.length;
 }
 
-/* ---------- choosing by hand ---------- */
+/* ---------- who picks ---------- */
+function drawMode() {
+  for (const r of $('modes').querySelectorAll('input')) r.checked = r.value === S.mode;
+  $('modelRow').hidden = S.mode === 'me';
+}
+function setMode(mode) {
+  S.mode = mode; S.compare = false; S.filter = 'all'; drawMode(); saveOptions(); drawAll();
+  if (mode !== 'me' && !S.model && S.last.connected) connect(true);
+}
+function compare(on) {
+  S.compare = on; S.filter = on && S.sets.some(s => differ(s).length) ? 'differ' : 'all'; drawAll();
+}
+function takeAi(set) { set.was = set.me; set.me = Object.fromEntries(set.photos.map(p => [p.id, { keep:aiSays(set, p).keep, why:'' }])); saveChoices(); drawSet(set); drawStatus(); }
+function takeMine(set) { set.me = set.was; set.was = null; saveChoices(); drawSet(set); drawStatus(); }
+
+/* ---------- picking by hand ---------- */
+const locked = set => set.status === 'trashed' || set.status === 'running' || S.trashing;
 function flip(set, p) {
-  if (set.status === 'trashed' || set.status === 'running' || S.trashing) return;
-  if (set.status !== 'done') { set.marks = Object.fromEntries(set.photos.map(q => [q.id, { keep:true, why:'' }])); Object.assign(set, { status:'done', sure:true, error:'' }); }
-  const m = set.marks[p.id];
-  set.marks[p.id] = { keep:!m.keep, why:m.why, mine:!!m.why && !m.mine };
-  saveChoices(); drawSet(set); drawStatus();
+  if (locked(set)) return;
+  if (S.mode === 'ai') {
+    if (!set.ai) Object.assign(set, { ai:allKept(set), hand:true, sure:true });
+    const m = set.ai[p.id]; set.ai[p.id] = { keep:!m.keep, why:m.why, mine:!!m.why && !m.mine };
+  } else { set.me = { ...(set.me || allKept(set)) }; set.me[p.id] = { keep:!set.me[p.id].keep, why:'' }; set.was = null; }
+  set.error = ''; saveChoices(); drawSet(set); drawStatus();
 }
 function keepAll(set) {
-  if (set.status === 'trashed' || set.status === 'running' || S.trashing) return;
-  for (const p of set.photos) { const m = set.marks[p.id]; if (!m || !m.keep) set.marks[p.id] = { keep:true, why:m?.why || '', mine:!!m?.why && !m.mine }; }
-  Object.assign(set, { status:'done', sure:true, error:'' }); saveChoices(); drawSet(set); drawStatus();
+  if (locked(set)) return;
+  if (S.mode !== 'ai') { set.me = allKept(set); set.was = null; }
+  else if (!set.ai) Object.assign(set, { ai:allKept(set), hand:true, sure:true });
+  else for (const p of set.photos) { const m = set.ai[p.id]; if (!m.keep) set.ai[p.id] = { keep:true, why:m.why, mine:!!m.why && !m.mine }; }
+  set.error = ''; saveChoices(); drawSet(set); drawStatus();
 }
 
 /* ---------- viewer ---------- */
@@ -569,7 +622,8 @@ function drawView() {
   const { set, i } = S.view, p = set.photos[i], m = set.marks[p.id];
   if ($('vImg').getAttribute('src') !== photoUrl(p, 'preview')) $('vImg').src = photoUrl(p, 'preview');
   $('vImg').alt = p.file; $('vCount').textContent = `${i + 1} / ${set.photos.length}`;
-  $('vWhy').textContent = m?.why || p.file; $('viewer').className = m ? (m.keep ? 'keep' : 'trash') : '';
+  const ai = S.compare && !set.final && aiSays(set, p);
+  $('vWhy').textContent = ai ? `${m ? `You: ${m.keep ? 'keep' : 'trash'}. ` : ''}AI: ${ai.keep ? 'keep' : 'trash'}. ${ai.why}` : m?.why || p.file; $('viewer').className = m ? (m.keep ? 'keep' : 'trash') : '';
   $('vFlip').replaceChildren(icon(m && !m.keep ? 'trash' : 'check'), m && !m.keep ? 'Trash' : 'Keep'); $('vFlip').disabled = set.status === 'trashed' || set.status === 'running';
   $('vOpen').href = '/photos/' + p.id;
 }
@@ -588,8 +642,8 @@ function ask(title, text, yes) {
   return new Promise(res => d.addEventListener('close', () => res(d.returnValue === 'yes'), { once:true }));
 }
 async function trashAll() {
-  const list = S.sets.filter(ready), n = list.reduce((t, s) => t + out(s).length, 0), unsure = list.filter(s => !s.sure).length;
-  if (n && await ask(`Move ${plural(n, 'photo')} to the trash?`, `From ${plural(list.length, 'set')}. They stay in Immich’s trash until it’s emptied there.${unsure ? ` The model wasn’t sure about ${plural(unsure, 'set')}.` : ''}`, 'Move to trash')) trash(list);
+  const list = S.sets.filter(ready), n = list.reduce((t, s) => t + out(s).length, 0), doubt = list.filter(unsure).length, apart = list.reduce((t, s) => t + (S.compare ? differ(s).length : 0), 0);
+  if (n && await ask(`Move ${plural(n, 'photo')} to the trash?`, `From ${plural(list.length, 'set')}. They stay in Immich’s trash until it’s emptied there.${apart ? ` You and the AI still differ on ${plural(apart, 'photo')} there. Your picks count.` : doubt ? ` The AI wasn’t sure about ${plural(doubt, 'set')}.` : ''}`, 'Move to trash')) trash(list);
 }
 async function trash(list) {
   if (S.trashing || S.finding) return;
@@ -606,7 +660,7 @@ async function trash(list) {
           catch (e) { if (e.noAnswer) { batch.ids.push(...part); e.message += ' The last photos may have moved to the trash already. Undo puts them back.'; } throw e; }
           batch.ids.push(...part); count += part.length;
         }
-        set.status = 'trashed'; set.error = ''; batch.sets.push(set);
+        set.final = set.marks; set.error = ''; batch.sets.push(set);
       } catch (e) {               // a refusal concerns this set only; anything else would stop the others too
         if (e instanceof Fatal) throw e;
         set.error = e.message; refused++;
@@ -624,13 +678,13 @@ async function restore(batch) {
   S.trashing = true; warn(''); batch.toast?.remove(); drawStatus();
   try {
     await sameUser(); await call('/api/trash/restore/assets', { method:'POST', body:{ ids:batch.ids } });
-    S.undo = S.undo.filter(b => b !== batch); batch.sets.forEach(s => { s.status = 'done'; });
+    S.undo = S.undo.filter(b => b !== batch); batch.sets.forEach(s => { s.final = null; });
     toast(`Restored ${plural(batch.ids.length, 'photo')}.${batch.sets.every(s => S.sets.includes(s)) ? '' : ' Find similar photos again to see them here.'}`);
   } catch (e) { warn(`Undo didn’t work. Look for the photos in Immich’s trash. ${e.message}`, e instanceof SignedOut); }
   S.trashing = false; if (S.album) saveChoices(); refresh();
 }
 function exportResults() {
-  const sets = S.sets.filter(s => s.status === 'done' || s.status === 'trashed').map(s => ({ set:S.sets.indexOf(s) + 1, status:s.status, sure:s.sure, photos:s.photos.map(p => ({ id:p.id, file:p.file, keep:s.marks[p.id].keep, reason:s.marks[p.id].why, changedByYou:!!s.marks[p.id].mine })) }));
+  const sets = S.sets.filter(s => s.status === 'done' || s.status === 'trashed').map(s => ({ set:S.sets.indexOf(s) + 1, status:s.status, sure:s.sure, photos:s.photos.map(p => ({ id:p.id, file:p.file, keep:s.marks[p.id].keep, you:s.me?.[p.id].keep, ai:blind() ? undefined : aiSays(s, p)?.keep, aiReason:blind() ? undefined : aiSays(s, p)?.why })) }));
   const url = URL.createObjectURL(new Blob([JSON.stringify({ album:S.album.name, sets }, null, 2)], { type:'application/json' }));
   h('a', { href:url, download:'similar-photos-results.json' }).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -642,6 +696,7 @@ $('connect').onclick = () => connect();
 $('start').onclick = () => { if (S.running) { S.stop.abort(); drawStatus(); } else if (!S.model) connect(); else run(); };
 $('trashAll').onclick = trashAll; $('undo').onclick = () => restore(S.undo.at(-1)); $('export').onclick = exportResults;
 let llmWas = '';
+$('modes').onchange = e => setMode(e.target.value); $('compare').onclick = () => compare(!S.compare);
 $('openOptions').onclick = () => { llmWas = $('llm').value; $('options').showModal(); };
 $('options').addEventListener('close', () => {
   if (!S.me) return;
@@ -650,8 +705,8 @@ $('options').addEventListener('close', () => {
   saveOptions(); refresh();
 });
 $('forget').onclick = async () => {
-  if (S.finding || S.running || S.trashing) return toast(S.running ? 'Pause first' : 'Wait a moment, then try again', { bad:true });
-  store.forget(); S.sets.forEach(s => { if (s.status !== 'trashed') Object.assign(s, { status:'waiting', marks:{}, sure:true, error:'' }); }); drawAll(); toast('Choices forgotten');
+  if (S.finding || S.running || S.trashing) return toast(S.running ? 'Pause the AI first' : 'Wait a moment, then try again', { bad:true });
+  store.forget(); S.sets.forEach(s => { if (!s.final) s.forget(); }); drawAll(); toast('Picks forgotten');
 };
 $('vPrev').onclick = () => step(-1); $('vNext').onclick = () => step(1); $('vFlip').onclick = vFlip; $('vClose').onclick = () => $('viewer').close();
 addEventListener('beforeunload', e => { if (!S.leaving && (S.running || S.trashing)) e.preventDefault(); });

@@ -82,7 +82,8 @@ async function world(name, opt, body) {
     open:async () => { await page.goto(origin + TOOL + '/'); await w.until('!document.getElementById("album").disabled'); },
     pick:async () => { await page.click('#album'); await page.click(`[data-album="${uid(5000)}"]`); },
     find:async () => { await w.pick(); await page.click('#find'); await w.until('!document.getElementById("find").disabled'); },
-    model:async () => { await page.click('#openOptions'); await page.fill('#llm', `http://127.0.0.1:${ll}/v1`); await page.click('#saveOptions'); await page.click('#connect'); },
+    mode:v => page.check(`input[name=mode][value=${v}]`),
+    model:async (m = 'ai') => { await w.mode(m); await page.click('#openOptions'); await page.fill('#llm', `http://127.0.0.1:${ll}/v1`); await page.click('#saveOptions'); await page.click('#connect'); },
     removed:() => st.calls.filter(c => c.m === 'DELETE') };
   try {
     for (let i = 0; i < 60; i++) { try { await w.req('GET', '/'); break; } catch { await sleep(100); } }
@@ -191,6 +192,29 @@ const TESTS = {
     await page.click('#albumList .album'); ck('chosen', [/Winter walk/.test(await page.innerText('#album')), await page.isDisabled('#find')], [true, false]); await shot('11-picked');
     await page.reload(); await until('!document.getElementById("album").disabled'); ck('remembered', /Winter walk/.test(await page.innerText('#album')));
     await page.setViewportSize({ width:390, height:800 }); await page.click('#album'); await page.waitForTimeout(200); await shot('12-albums-phone'); ck('fits a phone', await page.evaluate('document.querySelector("#albums .body").scrollWidth <= document.querySelector("#albums .body").clientWidth'));
+  }],
+  'both pick, then compare': [{ slow:6 }, async ({ st, page, open, find, model, mode, until, ck, removed, shot }) => {
+    const text = s => page.innerText(s), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .pick`);
+    await open(); ck('starts with you, and no AI in sight', [await page.isChecked('input[value=me]'), await page.isVisible('#modelRow')], [true, false]); await find(); ck('no AI buttons', [await page.isVisible('#start'), await page.locator('#sets .primary').count()], [false, 0]);
+    await model('both'); await until('S.model'); await page.click('#start'); await until('S.running'); ck('its thinking is hidden', await page.isVisible('#thoughts'), false);
+    await flip(1, 1); await flip(1, 3); ck('you can pick while it works', await page.evaluate('[S.running, out(S.sets[0]).length]'), [true, 2]); await shot('13-blind'); await until('!S.running');
+    await flip(2, 1); await flip(2, 1); ck('its picks stay hidden', [/Eyes open|Soft focus/.test(await text('#sets')), await page.locator('.photo.differ').count(), await page.isVisible('#trashAll'), await page.locator('#sets .danger').count()], [false, 0, false, 0]);
+    ck('but it says they are there', /The AI has picked/.test(await text('#set-1')) && /You: 2 of 5 sets/.test(await text('#counts')) && /AI: 5 of 5 sets/.test(await text('#counts')));
+    await page.click('#set-1 .zoom'); ck('not in the viewer either', /Eyes|IMG_1001/.exec(await text('#vWhy'))[0], 'IMG_1001'); await page.keyboard.press('Escape');
+    await page.click('#compare'); ck('shows where you differ', [await page.locator('#sets .set').count(), await page.locator('.photo.differ').count(), /You differ on 2 photos in 1 set/.test(await text('#counts'))], [1, 2, true]); ck('with both picks and its reason', [/AI: keep[\s\S]*You: trash/.test(await text('#set-1 .photo:nth-child(1)')), /Eyes open/.test(await text('#set-1 .photo:nth-child(1)')), /Both: trash/.test(await text('#set-1 .photo:nth-child(3)'))], [true, true, true]); await shot('14-compare');
+    ck('your picks are the ones that count', await page.evaluate('out(S.sets[0]).map(p => p.id)'), [uid(1), uid(3)]);
+    await page.click('#set-1 [data-focus=take]'); ck('take its picks', await page.evaluate('[out(S.sets[0]).map(p => p.id), differ(S.sets[0]).length]'), [[uid(2), uid(3)], 0]); await page.click('#set-1 [data-focus=take]'); ck('and go back', await page.evaluate('out(S.sets[0]).map(p => p.id)'), [uid(1), uid(3)]);
+    await page.click('#filters button:first-child'); ck('sets you skipped', /You haven’t picked yet/.test(await text('#set-3')) && await page.locator('#set-3 .danger').count() === 0);
+    await page.click('#trashAll'); ck('warns that you differ', /differ on 2 photos/.test(await text('#askText'))); await page.click('#askYes'); await until('S.undo.length && !S.trashing'); ck('trashes yours', [...st.gone].sort(), [uid(1), uid(3)]);
+    await page.click('#undo'); await until('!S.undo.length && !S.trashing'); await mode('ai'); ck('the AI’s own picks are untouched', await page.evaluate('S.sets.map(s => kept(s).length)'), [1, 2, 1, 1, 1]); await flip(1, 2);
+    await page.reload(); await until('S.model'); await page.click('#find'); await until('S.sets.length && !S.finding'); ck('all of it survives a reload', await page.evaluate('[S.mode, kept(S.sets[0]).length]'), ['ai', 2]);
+    await mode('both'); await page.click('#compare'); ck('changing its pick is not its opinion', await page.evaluate('[S.sets[0].photos.map(p => aiSays(S.sets[0], p).keep), S.sets[0].photos.map(p => S.sets[0].me[p.id].keep)]'), [[true, false, false], [false, true, false]]);
+    await mode('me'); ck('back to only you', [await page.evaluate('S.sets.map(s => s.status)'), await page.isVisible('#modelRow')], [['done', 'done', 'waiting', 'waiting', 'waiting'], false]);
+  }],
+  'picks from before': [{}, async ({ page, open, find, mode, until, ck }) => {
+    await open(); await find(); await page.evaluate(`(() => { const [a, b] = S.sets, marks = (s, why) => Object.fromEntries(s.photos.map((p, i) => [p.id, { keep:!i, why }])); localStorage.setItem(store.key('album-' + S.album.id), JSON.stringify({ [a.key]:{ marks:marks(a, 'Sharp'), sure:true }, [b.key]:{ marks:marks(b, ''), sure:true } })); localStorage.setItem(store.key('options'), JSON.stringify({ connected:true, model:'x', album:S.pick })); })()`);
+    await page.reload(); await until('!document.getElementById("album").disabled'); await page.click('#find'); await until('S.sets.length && !S.finding'); ck('AI users stay in AI mode, with its picks', await page.evaluate('[S.mode, S.sets[0].status, !!S.sets[1].ai]'), ['ai', 'done', false]);
+    await mode('me'); ck('and yours are yours', await page.evaluate('S.sets.slice(0, 2).map(s => s.status)'), ['waiting', 'done']);
   }],
   'saved choices': [{ think:true, plain:true }, async ({ st, page, open, find, model, until, ck, req }) => {
     await open(); await model(); await until('S.model'); await page.click('#openOptions'); await page.selectOption('#model', 'other-vision'); await page.click('#saveOptions'); await find();

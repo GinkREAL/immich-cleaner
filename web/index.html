@@ -34,7 +34,12 @@
         <section class="card setup">
           <div class="field grow"><span class="small medium" id="albumLabel">Album</span><button class="picked" id="album" aria-haspopup="dialog" aria-describedby="albumLabel" disabled>Loading albums…</button></div>
           <button class="primary" id="find" disabled>Find similar photos</button>
-          <div class="model">
+          <fieldset class="modes" id="modes"><legend class="small medium">Who picks</legend>
+            <label><input type="radio" name="mode" value="me" checked><span><b>You</b><small>Pick by hand. No AI needed.</small></span></label>
+            <label><input type="radio" name="mode" value="ai"><span><b>AI</b><small>It picks and says why. You check.</small></span></label>
+            <label><input type="radio" name="mode" value="both"><span><b>Both, then compare</b><small>Its picks stay hidden until you compare.</small></span></label>
+          </fieldset>
+          <div class="model" id="modelRow" hidden>
             <span class="dot" id="modelDot"></span>
             <div class="grow"><div id="modelName">No model connected</div><div class="muted small" id="modelHint"></div></div>
             <button class="ghost" id="connect">Connect</button>
@@ -49,11 +54,11 @@
             <div class="counts" id="counts"></div>
             <div class="row">
               <button class="ghost" id="undo" hidden>Undo</button>
-              <span class="pair" id="actions"><button class="primary" id="start">Choose with the model</button><button class="danger" id="trashAll">Trash</button></span>
+              <span class="pair" id="actions"><button class="primary" id="start">Let the AI pick</button><button class="second" id="compare" hidden>Compare</button><button class="danger" id="trashAll">Trash</button></span>
             </div>
           </div>
-          <div class="bar" id="bar" role="progressbar" aria-label="Sets chosen" aria-valuemin="0" aria-valuemax="100"><i></i></div>
-          <div class="live" id="live" hidden><div class="small medium" id="liveTitle"></div><div class="glance" id="liveStrip"></div><div class="thoughts small" id="thoughts" tabindex="0" aria-label="What the model is thinking"></div></div>
+          <div class="bar" id="bar" role="progressbar" aria-label="Sets picked" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+          <div class="live" id="live" hidden><div class="small medium" id="liveTitle"></div><div class="glance" id="liveStrip"></div><div class="thoughts small" id="thoughts" tabindex="0" aria-label="What the AI is thinking"></div></div>
         </section>
 
         <div class="chips" id="filters" hidden></div>
@@ -86,11 +91,11 @@
       <div class="field"><label for="model">Model</label><select id="model" disabled><option value="">Connect first</option></select></div>
       <div class="field"><label for="effort">Thinking</label><select id="effort"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></div>
       <div class="field"><label for="detail">Photo size sent</label><select id="detail"><option value="1024">1024 px, fastest</option><option value="1440" selected>1440 px, balanced</option><option value="original">Original, slowest</option></select><small>Original sends up to 3 megapixels, as much as most models read. HEIC and raw photos need full-size images turned on in Immich, or they go at preview size.</small></div>
-      <div class="field"><label for="maxKeep">Most to keep per set</label><input id="maxKeep" type="number" min="0" value="0"><small>0 lets the model decide</small></div>
+      <div class="field"><label for="maxKeep">Most to keep per set</label><input id="maxKeep" type="number" min="0" value="0"><small>For the AI. 0 lets it decide</small></div>
     </div>
-    <div class="field"><label for="criteria">What makes a photo worth keeping</label><textarea id="criteria" rows="9"></textarea></div>
+    <div class="field"><label for="criteria">What the AI should look for</label><textarea id="criteria" rows="9"></textarea></div>
     <h3>This browser</h3>
-    <div class="row spread"><span class="small muted">Your choices are saved here so that you can continue later.</span><button type="button" class="ghost" id="forget">Forget all choices</button></div>
+    <div class="row spread"><span class="small muted">Your picks and the AI’s are saved here so that you can continue later.</span><button type="button" class="ghost" id="forget">Forget all picks</button></div>
   </div>
   <footer><button class="primary" id="saveOptions">Done</button></footer>
 </form></dialog>
