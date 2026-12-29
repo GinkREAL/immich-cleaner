@@ -107,9 +107,11 @@
 </form></dialog>
 
 <dialog id="viewer" aria-label="Photo viewer">
-  <div class="top"><button class="icon" id="vClose" aria-label="Close"></button><span id="vCount"></span><span class="grow"></span><a class="button icon" id="vOpen" target="_blank" rel="noopener" aria-label="Open in Immich" title="Open in Immich"></a><button id="vFlip" title="Keep or trash (X)"></button></div>
-  <button class="icon side" id="vPrev" aria-label="Previous photo"></button><img id="vImg" alt=""><button class="icon side" id="vNext" aria-label="Next photo"></button>
+  <div class="top"><button class="icon" id="vClose" aria-label="Close"></button><span id="vCount"></span><span class="grow"></span><a class="button icon" id="vOpen" target="_blank" rel="noopener" aria-label="Open in Immich" title="Open in Immich"></a><button id="vKeep" title="Keep (K)">Keep</button><button id="vTrash" title="Trash (X)">Trash</button></div>
+  <div class="slides" id="slides" tabindex="-1"></div>
+  <button class="icon side prev" id="vPrev" aria-label="Previous photo"></button><button class="icon side next" id="vNext" aria-label="Next photo"></button>
   <p id="vWhy"></p>
+  <div class="film" id="film"></div>
 </dialog>
 </body>
 </html>

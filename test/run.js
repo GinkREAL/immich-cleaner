@@ -139,8 +139,8 @@ const TESTS = {
     ck('model gets no names, ids or cookies', st.asked.every(a => !a.body.includes('IMG_') && !a.body.includes(uid(1).slice(0, 13)) && !a.cookie)); ck('gets real pictures', st.asked.every(a => a.body.includes('data:image/jpeg;base64,/9j/')));
     ck('favorite kept', await page.evaluate('S.sets[1].marks[S.sets[1].photos[1].id].keep')); ck('names are text, not markup', await page.locator('#sets b').count(), 0); ck('unsure set flagged', await page.evaluate('FILTERS.look[1](S.sets[2])'));
     await page.evaluate('document.getElementById("toasts").replaceChildren()'); await shot('3-done');
-    await page.click('#set-1 .photo:nth-child(2) .zoom'); await shot('4-viewer'); await page.keyboard.press('x'); await page.keyboard.press('ArrowRight'); ck('viewer moved', await page.innerText('#vCount'), '3 / 3'); await page.keyboard.press('Escape');
-    ck('X kept photo 2', await page.evaluate('kept(S.sets[0]).length'), 2);
+    await page.click('#set-1 .photo:nth-child(2) .open'); await shot('4-viewer'); await page.keyboard.press('k'); await page.keyboard.press('ArrowRight'); ck('viewer moved', await page.innerText('#vCount'), '3 / 3'); await page.keyboard.press('Escape');
+    ck('K kept photo 2', await page.evaluate('kept(S.sets[0]).length'), 2);
     await page.reload(); await until('S.model'); await page.click('#find'); await until('S.sets.length'); ck('choices survive a reload', await page.evaluate('S.sets.map(s => kept(s).length)'), [2, 2, 1, 1, 1]);
     const want = await page.evaluate('S.sets.filter(ready).flatMap(s => out(s).map(p => p.id)).sort()');
     await page.click('#trashAll'); await shot('5-confirm'); await page.click('#askNo'); ck('cancel does nothing', removed().length, 0);
@@ -152,9 +152,9 @@ const TESTS = {
   }],
   'no model, by hand, dark': [{ dark:true }, async ({ st, page, open, find, until, ck, removed, shot }) => {
     await open(); await find(); ck('sets', await page.evaluate('S.sets.length'), 5); ck('dark', await page.evaluate('document.documentElement.className'), 'dark');
-    await page.click('#set-1 .photo:nth-child(2) .pick'); await page.click('#set-1 .photo:nth-child(3) .pick'); await shot('8-dark');
-    ck('rest are kept', await page.evaluate('S.sets[0].photos.map(p => S.sets[0].marks[p.id].keep)'), [true, false, false]); ck('focus stays put', await page.evaluate('document.activeElement.dataset.focus'), uid(3));
-    await page.click('#set-1 .photo:nth-child(1) .pick'); ck('no keeper, no button', await page.locator('#set-1 .danger').count(), 0); await page.click('#set-1 .photo:nth-child(1) .pick');
+    await page.click('#set-1 .photo:nth-child(2) .choice [aria-pressed=false] >> nth=-1'); await page.click('#set-1 .photo:nth-child(3) .choice [aria-pressed=false] >> nth=-1'); await shot('8-dark');
+    ck('rest are kept', await page.evaluate('S.sets[0].photos.map(p => S.sets[0].marks[p.id].keep)'), [true, false, false]); ck('focus stays put', await page.evaluate('document.activeElement.dataset.focus'), 'Trash' + uid(3));
+    await page.click('#set-1 .photo:nth-child(1) .choice [aria-pressed=false] >> nth=-1'); ck('no keeper, no button', await page.locator('#set-1 .danger').count(), 0); await page.click('#set-1 .photo:nth-child(1) .choice [aria-pressed=false] >> nth=-1');
     await page.click('#set-1 .danger'); await until('!S.trashing && S.undo.length'); ck('trashed', [...st.gone].sort(), [uid(2), uid(3)]); await page.click('.toast button'); await until('!S.undo.length && !S.trashing'); ck('undo from the message', st.gone.size, 0);
     st.trash = false; await page.click('#set-1 .danger'); await until('!document.getElementById("alert").hidden && !S.trashing'); ck('trash off: nothing sent', removed().length, 1); ck('trash off: says why', /turned off/.test(await page.innerText('#alert')));
     st.trash = true; st.cut = true; await page.click('#set-1 .danger'); await until('!S.trashing && S.undo.length'); ck('no answer: still undoable', st.gone.size, 2); st.cut = false; await page.click('#undo'); await until('!S.undo.length && !S.trashing'); ck('undone', st.gone.size, 0);
@@ -168,7 +168,7 @@ const TESTS = {
     st.user = OTHER; await page.click('#trashAll'); await page.click('#askYes'); await page.waitForNavigation({ timeout:5000 }).catch(() => {}); await until('S.me'); ck('someone else signs in: starts afresh, nothing trashed', [await page.evaluate('S.sets.length'), removed().length], [0, 0]); ck('and without a question', asked, []);
   }],
   'trash and undo, the hard cases': [{}, async ({ st, page, open, find, pick, until, ck, removed }) => {
-    const text = () => page.innerText('#alertText'), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .pick`), idle = () => until('!S.trashing && !S.finding');
+    const text = () => page.innerText('#alertText'), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .choice [aria-pressed=false] >> nth=-1`), idle = () => until('!S.trashing && !S.finding');
     await open(); await find(); await flip(1, 2); await flip(2, 1); await flip(4, 3); await flip(5, 3);
     await page.click('#set-1 .danger'); await until('S.undo.length === 1 && !S.trashing'); await page.click('#set-2 .danger'); await until('S.undo.length === 2 && !S.trashing');
     await page.click('.toast:nth-child(1) button'); await until('S.undo.length === 1 && !S.trashing'); ck('Undo on a message is about that message', [...st.gone], [uid(4)]);
@@ -179,7 +179,7 @@ const TESTS = {
     ck('the list stays put', [await page.evaluate('window.kept5 === document.getElementById("set-5")'), Math.abs(y - await top()) < 2], [true, true]);
     st.trash = false; await page.evaluate('document.getElementById("toasts").replaceChildren()'); await page.click('#set-5 .danger'); await idle(); ck('an error is visible further down too', /turned off/.test(await page.innerText('#toasts'))); st.trash = true;
     const n = removed().length; st.noCheck = true; await page.click('#set-5 .danger'); await idle(); st.noCheck = false; ck('a failed check is not a possible trash', [removed().length - n, /may have moved/.test(await text()), await page.evaluate('S.undo.length')], [0, false, 1]);
-    await flip(2, 1); st.lost.add(uid(2)); await page.click('#trashAll'); await page.click('#askYes'); await idle(); ck('one refused set does not stop the others', await page.evaluate('S.sets.map(s => s.status)'), ['done', 'trashed', 'waiting', 'trashed', 'trashed']); ck('and says which', /Not found/.test(await page.innerText('#set-1')));
+    await flip(2, 1); st.lost.add(uid(2)); await page.click('#trashAll'); await page.click('#askYes'); await until('S.sets[4].status === "trashed"'); await idle(); ck('one refused set does not stop the others', await page.evaluate('S.sets.map(s => s.status)'), ['done', 'trashed', 'waiting', 'trashed', 'trashed']); ck('and says which', /Not found/.test(await page.innerText('#set-1')));
     await page.click('#undo'); await idle(); ck('a failed Undo claims nothing', [/didn’t work/.test(await text()), /are still in/.test(await text())], [true, false]); st.lost.clear();
     st.wait = 300; await page.click('#find'); await until('S.finding'); ck('old sets are locked during a search', await page.evaluate('[document.getElementById("sets").inert, document.getElementById("trashAll").disabled]'), [true, true]); await idle();
   }],
@@ -195,13 +195,13 @@ const TESTS = {
     await page.setViewportSize({ width:390, height:800 }); await page.click('#album'); await page.waitForTimeout(200); await shot('12-albums-phone'); ck('fits a phone', await page.evaluate('document.querySelector("#albums .body").scrollWidth <= document.querySelector("#albums .body").clientWidth'));
   }],
   'both pick, then compare': [{ slow:30 }, async ({ st, page, open, find, model, mode, until, ck, removed, shot }) => {
-    const text = s => page.innerText(s), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .pick`);
+    const text = s => page.innerText(s), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .choice [aria-pressed=false] >> nth=-1`);
     await open(); ck('starts with you, and no AI in sight', [await page.isChecked('input[value=me]'), await page.isVisible('#modelRow')], [true, false]); await find(); ck('no AI buttons', [await page.isVisible('#start'), await page.locator('#sets .primary').count()], [false, 0]);
     await model('both'); await until('S.model'); await page.click('#start'); await until('S.running'); ck('its thinking is hidden', await page.isVisible('#thoughts'), false);
     await flip(1, 1); await flip(1, 3); ck('you can pick while it works', await page.evaluate('[S.running, out(S.sets[0]).length]'), [true, 2]); await shot('13-blind'); await until('!S.running');
     await flip(2, 1); await flip(2, 1); ck('its picks stay hidden', [/Eyes open|Soft focus/.test(await text('#sets')), await page.locator('.photo.differ').count(), await page.isVisible('#trashAll'), await page.locator('#sets .danger').count()], [false, 0, false, 0]);
     ck('but it says they are there', /The AI has picked/.test(await text('#set-1')) && /You: 2 of 5 sets/.test(await text('#counts')) && /AI: 5 of 5 sets/.test(await text('#counts')));
-    await page.click('#set-1 .zoom'); ck('not in the viewer either', /Eyes|IMG_1001/.exec(await text('#vWhy'))[0], 'IMG_1001'); await page.keyboard.press('Escape');
+    await page.click('#set-1 .open'); ck('not in the viewer either', /Eyes|IMG_1001/.exec(await text('#vWhy'))[0], 'IMG_1001'); await page.keyboard.press('Escape');
     await page.click('#compare'); ck('shows where you differ', [await page.locator('#sets .set').count(), await page.locator('.photo.differ').count(), /You differ on 2 photos in 1 set/.test(await text('#counts'))], [1, 2, true]); ck('with both picks and its reason', [/AI: keep[\s\S]*You: trash/.test(await text('#set-1 .photo:nth-child(1)')), /Eyes open/.test(await text('#set-1 .photo:nth-child(1)')), /Both: trash/.test(await text('#set-1 .photo:nth-child(3)'))], [true, true, true]); await shot('14-compare');
     ck('your picks are the ones that count', await page.evaluate('out(S.sets[0]).map(p => p.id)'), [uid(1), uid(3)]);
     await page.click('#set-1 [data-focus=take]'); ck('take its picks', await page.evaluate('[out(S.sets[0]).map(p => p.id), differ(S.sets[0]).length]'), [[uid(2), uid(3)], 0]); await page.click('#set-1 [data-focus=take]'); ck('and go back', await page.evaluate('out(S.sets[0]).map(p => p.id)'), [uid(1), uid(3)]);
@@ -219,15 +219,15 @@ const TESTS = {
   }],
   'saved choices': [{ think:true, plain:true }, async ({ st, page, open, find, model, until, ck, req }) => {
     await open(); await model(); await until('S.model'); await page.click('#openOptions'); await page.selectOption('#model', 'other-vision'); await page.click('#saveOptions'); await find();
-    await page.evaluate('view(S.sets[0], 1)'); ck('viewer before', (await page.innerText('#vFlip')).trim(), 'Keep'); await page.evaluate('void run()'); await until('S.sets[0].status === "done"'); ck('viewer follows the model', (await page.innerText('#vFlip')).trim(), 'Trash'); await page.keyboard.press('Escape');
+    await page.evaluate('view(S.sets[0], 1)'); const lit = () => page.evaluate('document.querySelector("#viewer .top [aria-pressed=true]")?.textContent || ""'); ck('viewer before', await lit(), ''); await page.evaluate('void run()'); await until('S.sets[0].status === "done"'); ck('viewer follows the model', await lit(), 'Trash'); await page.keyboard.press('Escape');
     await until('!S.running'); ck('answers with a thinking block', await page.evaluate('S.sets.every(s => s.status === "done")'));
     st.modelOff = true; st.fav.add(uid(2)); await page.reload(); await until('!document.getElementById("album").disabled'); await find(); ck('a new favorite is kept', await page.evaluate('S.sets[0].marks[S.sets[0].photos[1].id].keep')); ck('the others are not', await page.evaluate('out(S.sets[0]).length'), 1);
     st.dups = [{ duplicateId:'x', assets:PHOTOS.filter(a => [uid(1), uid(4)].includes(a.id)) }]; const how = async v => { await page.click('#openOptions'); await page.selectOption('#how', v); await page.click('#saveOptions'); await page.click('#find'); await until('!S.finding'); };
-    await how('immich'); ck('Immich’s duplicates alone', await page.evaluate('S.sets.map(s => s.photos.length)'), [2]); await page.click('#set-1 .photo:nth-child(2) .pick');
+    await how('immich'); ck('Immich’s duplicates alone', await page.evaluate('S.sets.map(s => s.photos.length)'), [2]); await page.click('#set-1 .photo:nth-child(2) .choice [aria-pressed=false] >> nth=-1');
     await how('both'); ck('joined with the time-based sets', await page.evaluate('S.sets.map(s => s.photos.length)'), [5, 5, 14, 3]);
     await how('time'); ck('other options don’t cost you choices', await page.evaluate('S.sets.map(s => s.status)'), Array(5).fill('done'));
     st.modelOff = false; await page.reload(); await until('S.model'); ck('the model is remembered', await page.evaluate('document.getElementById("model").value'), 'other-vision');
-    await find(); await page.evaluate('Storage.prototype.setItem = () => { throw new Error("full"); }'); await page.click('#set-3 .photo:nth-child(2) .pick'); ck('says when nothing can be saved', /storage is full/.test(await page.innerText('#toasts')));
+    await find(); await page.evaluate('Storage.prototype.setItem = () => { throw new Error("full"); }'); await page.click('#set-3 .photo:nth-child(2) .choice [aria-pressed=false] >> nth=-1'); ck('says when nothing can be saved', /storage is full/.test(await page.innerText('#toasts')));
   }],
   'photo size': [{}, async ({ st, page, open, find, model, until, ck }) => {
     const size = async v => { await page.click('#openOptions'); await page.selectOption('#detail', v); await page.click('#saveOptions'); st.asked.length = 0; await page.evaluate('void run(S.sets[0])'); await until('S.running'); await until('!S.running'); return st.asked[0].sizes; };
@@ -248,6 +248,20 @@ const TESTS = {
     await page.click('#openOptions'); await page.click('#forget'); await page.click('#closeOptions'); [1, 4, 6].forEach(n => st.bad.add(uid(n))); await page.click('#start'); await until('S.running'); await until('!S.running'); ck('failures stop it here too', [/three failed/.test(await page.innerText('#alertText')), await page.evaluate('S.sets.some(s => s.busy)')], [true, false]);
     st.bad.clear(); await page.click('#start'); await until('S.sets.filter(s => s.busy).length === 2'); await page.click('#start'); await until('!S.running', 3000); ck('pause stops both', await page.evaluate('S.sets.some(s => s.busy)'), false);
   }],
+  'viewer': [{}, async ({ page, open, find, until, ck, shot }) => {
+    const now = () => page.innerText('#vCount'), rest = async () => { for (let was = -1, x; (x = await page.evaluate('document.getElementById("slides").scrollLeft')) !== was; was = x) await page.waitForTimeout(200); return [await now(), await page.evaluate('(() => { const b = document.getElementById("slides").getBoundingClientRect(), n = document.querySelector("#slides .now").getBoundingClientRect(); return Math.abs(b.x + b.width / 2 - n.x - n.width / 2) < 3; })()')]; };
+    await open(); await find(); await page.click('#set-4 .photo:nth-child(2) .open'); ck('a click on the photo opens it, large', [await page.evaluate('document.getElementById("viewer").open'), ...await rest(), await page.evaluate('S.sets[3].status')], [true, '2 / 14', true, 'waiting']);
+    for (let n = 0; n < 6; n++) await page.click('#vNext', { delay:5 }); ck('quick clicks: all count, nothing selected', [...await rest(), await page.evaluate('String(getSelection())')], ['8 / 14', true, '']); await shot('15-viewer');
+    await page.dblclick('#vPrev'); ck('double click', [...await rest(), await page.evaluate('getSelection().type !== "Range"')], ['6 / 14', true, true]);
+    await page.mouse.move(700, 500); await page.mouse.wheel(0, 120); await page.waitForTimeout(250); await page.mouse.wheel(0, 120); ck('wheel forwards', await rest(), ['8 / 14', true]); await page.waitForTimeout(250); await page.mouse.wheel(0, -120); ck('wheel back', await rest(), ['7 / 14', true]);
+    await page.evaluate('document.getElementById("slides").scrollTo({ left:middle(9), behavior:"smooth" })'); ck('a swipe', await rest(), ['10 / 14', true]);
+    await page.click('#film button:nth-of-type(14)'); ck('the strip', await rest(), ['14 / 14', true]); ck('ends there', await page.isDisabled('#vNext')); await page.keyboard.press('ArrowRight'); ck('and stays', await rest(), ['14 / 14', true]);
+    await page.click('#vTrash'); ck('trash from here', await page.evaluate('[out(S.sets[3]).map(p => p.id), document.querySelector("#film button:nth-of-type(14)").className, document.querySelector("#film button:nth-of-type(1)").className]'), [[uid(24)], 'trash', 'keep']);
+    await page.keyboard.press('Escape'); await until('!!document.activeElement.dataset.focus').catch(() => {}); ck('back to the photo you were on', await page.evaluate('document.activeElement.dataset.focus'), 'view' + uid(24));
+    await page.click('#set-1 .photo:nth-child(2) .choice .yes'); ck('Keep first: only that one stays', await page.evaluate('S.sets[0].photos.map(p => S.sets[0].me[p.id].keep)'), [false, true, false]); await page.click('#set-1 .photo:nth-child(3) .choice .yes'); ck('and a second one', await page.evaluate('kept(S.sets[0]).length'), 2); await page.click('#set-1 .photo:nth-child(3) .choice .yes'); ck('again changes nothing', await page.evaluate('kept(S.sets[0]).length'), 2);
+    await page.click('#set-2 .photo:nth-child(1) .choice .yes'); ck('a favorite stays too', await page.evaluate('kept(S.sets[1]).length'), 2); await page.click('#set-3 .photo:nth-child(1) .choice button:last-child'); ck('Trash first: only that one goes', await page.evaluate('out(S.sets[2]).length'), 1);
+    await page.setViewportSize({ width:390, height:800 }); await page.click('#set-5 .open'); await rest(); await page.keyboard.press('k'); ck('Keep in the large view: the best one', await page.evaluate('S.sets[4].photos.map(p => S.sets[4].me[p.id].keep)'), [true, false, false]); await shot('16-viewer-phone');
+  }],
   'failing photos': [{}, async ({ st, page, open, find, model, until, ck }) => {
     await open(); await model(); await until('S.model'); await find(); [1, 4, 6].forEach(n => st.bad.add(uid(n)));
     await page.click('#start'); await until('S.running'); await until('!S.running'); ck('stops after three', await page.evaluate('S.sets.map(s => s.status)'), ['error', 'error', 'error', 'waiting', 'waiting']);
@@ -266,6 +280,7 @@ const TESTS = {
 };
 (async () => {
   browser = await chromium.launch(); const t = Date.now();
-  await Promise.all(Object.entries(TESTS).filter(([n]) => n.includes(process.argv[2] || '')).map(([n, [opt, f]]) => world(n, opt, f)));
+  const todo = Object.entries(TESTS).filter(([n]) => n.includes(process.argv[2] || ''));      // a few at a time: too many browsers at once upset the timing
+  await Promise.all(Array.from({ length:6 }, async () => { for (let x; (x = todo.shift());) await world(x[0], ...x[1]); }));
   await browser.close(); console.log(`\n${bad ? bad + ' failed' : 'All passed'} in ${((Date.now() - t) / 1000).toFixed(0)} s`); process.exit(bad ? 1 : 0);
 })();
