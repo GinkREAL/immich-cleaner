@@ -32,7 +32,7 @@
         <p class="muted" id="intro">Find photos that were taken moments apart or look alike, choose the ones to keep, and move the rest to the trash.</p>
 
         <section class="card setup">
-          <div class="field grow"><label for="album">Album</label><select id="album" disabled><option>Loading albums…</option></select></div>
+          <div class="field grow"><span class="small medium" id="albumLabel">Album</span><button class="picked" id="album" aria-haspopup="dialog" aria-describedby="albumLabel" disabled>Loading albums…</button></div>
           <button class="primary" id="find" disabled>Find similar photos</button>
           <div class="model">
             <span class="dot" id="modelDot"></span>
@@ -66,6 +66,11 @@
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
+<dialog id="albums" aria-labelledby="albumsTitle"><form method="dialog">
+  <header><h2 id="albumsTitle">Choose an album</h2><button class="icon ghost" id="closeAlbums" aria-label="Close"></button></header>
+  <div class="body"><input type="search" id="albumSearch" placeholder="Search albums" aria-label="Search albums" autocomplete="off"><div id="albumList"></div></div>
+</form></dialog>
+
 <dialog id="options" aria-labelledby="optionsTitle"><form method="dialog">
   <header><h2 id="optionsTitle">Options</h2><button class="icon ghost" id="closeOptions" aria-label="Close"></button></header>
   <div class="body">
@@ -80,7 +85,7 @@
     <div class="two">
       <div class="field"><label for="model">Model</label><select id="model" disabled><option value="">Connect first</option></select></div>
       <div class="field"><label for="effort">Thinking</label><select id="effort"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></div>
-      <div class="field"><label for="detail">Photo size sent</label><select id="detail"><option value="1024">1024 px, faster</option><option value="1440" selected>1440 px, sees more</option></select></div>
+      <div class="field"><label for="detail">Photo size sent</label><select id="detail"><option value="1024">1024 px, fastest</option><option value="1440" selected>1440 px, balanced</option><option value="original">Original, slowest</option></select><small>Original sends up to 3 megapixels, as much as most models read. HEIC and raw photos need full-size images turned on in Immich, or they go at preview size.</small></div>
       <div class="field"><label for="maxKeep">Most to keep per set</label><input id="maxKeep" type="number" min="0" value="0"><small>0 lets the model decide</small></div>
     </div>
     <div class="field"><label for="criteria">What makes a photo worth keeping</label><textarea id="criteria" rows="9"></textarea></div>

@@ -3,6 +3,7 @@
 // to Immich's trash. It runs on Immich's own address and uses the visitor's Immich sign-in.
 
 const BATCH = 12;                 // most photos in one request to the model; bigger sets run in rounds
+const MOST_PIXELS = 4096 * 28 * 28; // what Muse Glimmer reads of one photo: 4096 tokens of 28 by 28 pixels. It would shrink anything bigger itself
 const TRASH_BATCH = 100;          // most photos in one request to the trash
 const SIGN_IN = '/auth/login?continue=' + encodeURIComponent(location.pathname);
 const CRITERIA = `Reject for these, most serious first:
@@ -50,7 +51,7 @@ const ICONS = {
   link:'M4,1C2.89,1 2,1.89 2,3V7C2,8.11 2.89,9 4,9H1V11H13V9H10C11.11,9 12,8.11 12,7V3C12,1.89 11.11,1 10,1H4M4,3H10V7H4V3M3,13V18L3,20H10V18H5V13H3M14,13C12.89,13 12,13.89 12,15V19C12,20.11 12.89,21 14,21H11V23H23V21H20C21.11,21 22,20.11 22,19V15C22,13.89 21.11,13 20,13H14M14,15H20V19H14V15Z',
 };
 
-const S = { me:null, album:null, sets:[], model:false, last:{ connected:false, model:'' }, finding:false, running:false, trashing:false, leaving:false, stop:null, filter:'all', times:[], undo:[], view:null };
+const S = { me:null, albums:[], pick:'', album:null, sets:[], model:false, last:{ connected:false, model:'' }, finding:false, running:false, trashing:false, leaving:false, stop:null, filter:'all', times:[], undo:[], view:null };
 const $ = id => document.getElementById(id);
 
 /* ---------- small helpers ---------- */
@@ -102,7 +103,8 @@ async function call(path, { method = 'GET', body, headers = {}, signal } = {}) {
 const getJson = async (path, opt) => (await call(path, opt)).json();
 // Immich's service worker repeats its answer for an address for five minutes, a failed one too. So a photo that failed gets a new address.
 const retries = new Map();
-const photoUrl = (p, size = 'thumbnail') => `/api/assets/${encodeURIComponent(p.id)}/thumbnail?size=${size}&edited=true` + (p.hash ? `&c=${encodeURIComponent(p.hash)}` : '') + (retries.has(p.id) ? `&retry=${retries.get(p.id)}` : '');
+// Immich answers fullsize with the original where a browser can show it, but only when no edited version is asked for.
+const photoUrl = (p, size = 'thumbnail') => `/api/assets/${encodeURIComponent(p.id)}/thumbnail?size=${size}&edited=${size !== 'fullsize' || !!p.edited}` + (p.hash ? `&c=${encodeURIComponent(p.hash)}` : '') + (retries.has(p.id) ? `&retry=${retries.get(p.id)}` : '');
 
 // Someone else may have signed in from another tab. Their photos and these choices must not mix.
 async function sameUser() {
@@ -141,7 +143,7 @@ function saveChoices() {
   S.full = !ok;
 }
 const OPTIONS = ['how', 'gap', 'alike', 'llm', 'effort', 'detail', 'maxKeep', 'criteria'];
-function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:$('album').value }); }
+function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:S.pick }); }
 
 /* ---------- start-up ---------- */
 function theme(flip) {            // shares Immich's own light or dark setting
@@ -157,13 +159,48 @@ function frame() {
   const at = (href, name, i, here) => h('a', { href, className:here ? 'here' : '' }, icon(i), name);
   $('sidebar').append(at('/photos', 'Photos', 'photos'), at('/explore', 'Explore', 'search'), at('/sharing', 'Sharing', 'share'), h('p', {}, 'Library'),
     at('/favorites', 'Favorites', 'heartO'), at('/albums', 'Albums', 'album'), at('/utilities', 'Utilities', 'toolbox', true), at('/archive', 'Archive', 'archive'), at('/locked', 'Locked Folder', 'lock'), at('/trash', 'Trash', 'trash'));
-  for (const [id, i] of Object.entries({ find:'search', export:'save', openOptions:'cog', connect:'link', undo:'undo', closeOptions:'close', vClose:'back', vPrev:'left', vNext:'right', vOpen:'open' })) $(id).prepend(icon(i));
+  for (const [id, i] of Object.entries({ find:'search', export:'save', openOptions:'cog', connect:'link', undo:'undo', closeOptions:'close', closeAlbums:'close', vClose:'back', vPrev:'left', vNext:'right', vOpen:'open' })) $(id).prepend(icon(i));
   $('criteria').value = CRITERIA; $('llm').value = 'http://127.0.0.1:8080';
 }
 function drawAvatar() {
   const { id, name, profileImagePath, profileChangedAt } = S.me;
   $('avatar').title = name; $('avatar').textContent = (name || '?').trim().split(/\s+/).map(w => w[0]).slice(0, 2).join('').toUpperCase();
   if (profileImagePath) { const img = h('img', { alt:'', onload:() => $('avatar').replaceChildren(img), src:`/api/users/${id}/profile-image?updatedAt=${encodeURIComponent(profileChangedAt)}` }); }
+}
+
+/* ---------- the album picker: covers by month, newest first, like Immich's own albums page ---------- */
+const dates = o => new Intl.DateTimeFormat(undefined, { timeZone:'UTC', ...o });
+const newest = a => Date.parse(a.endDate) || 0;      // the date of an album's last photo; empty albums have none
+function cover(a) {
+  const none = () => h('span', { className:'cover' }, icon('album'));
+  if (!a.albumThumbnailAssetId) return none();
+  const img = h('img', { className:'cover', alt:'', loading:'lazy', draggable:false, onerror:() => img.replaceWith(none()) });
+  img.src = photoUrl({ id:a.albumThumbnailAssetId }); return img;
+}
+function albumFacts(a) {
+  const from = Date.parse(a.startDate) || newest(a), owner = a.albumUsers?.[0]?.user;
+  return [newest(a) && dates({ day:'numeric', month:'short', year:'numeric' }).formatRange(from, newest(a)), plural(a.assetCount ?? 0, 'item'),
+    owner && owner.id !== S.me.id ? `Shared by ${owner.name}` : a.shared && 'Shared'].filter(Boolean);
+}
+function drawPicked() {
+  const a = S.albums.find(a => a.id === S.pick);
+  $('album').replaceChildren(...(a ? [cover(a), h('span', { className:'grow' }, h('b', {}, a.albumName || 'Untitled'), h('small', {}, albumFacts(a).join(' • ')))] : [h('span', { className:'grow' }, S.albums.length ? 'Choose an album' : 'No albums yet')]), icon('right'));
+}
+function drawAlbums() {
+  const want = $('albumSearch').value.trim().toLowerCase(), months = new Map();
+  for (const a of S.albums) if (a.albumName.toLowerCase().includes(want)) {
+    const m = newest(a) ? dates({ month:'long', year:'numeric' }).format(newest(a)) : 'No photos yet';
+    months.set(m, [...(months.get(m) || []), a]);
+  }
+  $('albumList').replaceChildren(...[...months].map(([m, list]) => h('section', {}, h('h3', {}, m, h('small', {}, plural(list.length, 'album'))),
+    h('div', { className:'covers' }, ...list.map(a => h('button', { type:'button', className:'album', disabled:!a.assetCount, 'aria-pressed':String(a.id === S.pick), 'data-album':a.id, onclick:() => pickAlbum(a.id) },
+      cover(a), h('b', { title:a.albumName }, a.albumName || 'Untitled'), ...albumFacts(a).map(t => h('small', {}, t))))))));
+  if (!months.size) $('albumList').append(h('p', { className:'empty' }, 'No albums found'));
+}
+function pickAlbum(id) { S.pick = id; $('albums').close(); $('find').disabled = false; drawPicked(); saveOptions(); $('find').focus(); }
+function openAlbums() {
+  $('albumSearch').value = ''; drawAlbums(); $('albums').showModal();
+  const now = $('albumList').querySelector('[aria-pressed=true]'); if (now) { now.focus(); now.scrollIntoView({ block:'center' }); }
 }
 async function boot() {
   frame();
@@ -173,10 +210,9 @@ async function boot() {
     for (const k of OPTIONS) if (old[k] != null) { const was = $(k).value; $(k).value = old[k]; if ($(k).selectedIndex === -1) $(k).value = was; }
     S.last = { connected:!!old.connected, model:old.model || '' };
     drawModel(false); if (S.last.connected) connect(true);   // only then: a first visit should not set off a permission question
-    const albums = (await getJson('/api/albums')).sort((a, b) => a.albumName.localeCompare(b.albumName));
-    $('album').replaceChildren(h('option', { value:'' }, albums.length ? 'Choose an album' : 'No albums yet'), ...albums.map(a => h('option', { value:a.id }, `${a.albumName || 'Untitled'} (${(a.assetCount ?? 0).toLocaleString()})`)));
-    $('album').disabled = false; if (albums.some(a => a.id === old.album)) $('album').value = old.album;
-    $('find').disabled = !$('album').value;
+    S.albums = (await getJson('/api/albums')).sort((a, b) => newest(b) - newest(a) || a.albumName.localeCompare(b.albumName));
+    if (S.albums.some(a => a.id === old.album)) S.pick = old.album;
+    drawPicked(); $('album').disabled = !S.albums.length; $('find').disabled = !S.pick;
     if ((await getJson('/api/server/features')).trash !== true) warn('The trash is turned off in Immich, so this tool can’t remove photos. You can still look for similar ones.');
   } catch (e) {
     if (e instanceof SignedOut && !S.me) return location.replace(SIGN_IN);      // nothing has been shown yet; Immich's login leads back here
@@ -228,7 +264,7 @@ async function find() {
   S.finding = true; warn(''); $('find').disabled = $('album').disabled = true; drawStatus();
   try {
     await sameUser(); saveOptions();
-    const picked = { id:$('album').value, name:$('album').selectedOptions[0].textContent }, album = await albumPhotos(picked.id), how = $('how').value, total = album.size;
+    const picked = { id:S.pick, name:S.albums.find(a => a.id === S.pick).albumName }, album = await albumPhotos(picked.id), how = $('how').value, total = album.size;
     let others = 0;
     for (const [id, a] of album) if (!usable(a)) album.delete(id); else if (!mine(a)) { album.delete(id); others++; }
     const root = new Map(), top = id => { while (root.has(id)) id = root.get(id); return id; };
@@ -243,7 +279,7 @@ async function find() {
     S.album = picked; S.sets = []; S.times = []; S.filter = 'all';
     const saved = store.read('album-' + picked.id), order = (a, b) => String(a.localDateTime).localeCompare(String(b.localDateTime)) || a.id.localeCompare(b.id);
     for (const g of [...groups.values()].filter(g => g.length > 1).map(g => g.sort(order)).sort((a, b) => order(a[0], b[0]))) {
-      const photos = g.map(a => ({ id:a.id, hash:a.thumbhash, file:a.originalFileName, bytes:a.exifInfo?.fileSizeInByte || 0, fav:!!a.isFavorite, dims:a.width && a.height ? `${a.width} × ${a.height}` : '', when:Date.parse(a.localDateTime) || 0 }));
+      const photos = g.map(a => ({ id:a.id, hash:a.thumbhash, file:a.originalFileName, bytes:a.exifInfo?.fileSizeInByte || 0, fav:!!a.isFavorite, edited:!!a.isEdited, pixels:a.width * a.height || 0, dims:a.width && a.height ? `${a.width} × ${a.height}` : '', when:Date.parse(a.localDateTime) || 0 }));
       const set = { key:photos.map(p => p.id.slice(0, 13)).sort().join(' '), photos, status:'waiting', marks:{}, sure:true, error:'' }, old = saved[set.key];
       if (old && photos.every(p => old.marks[p.id])) Object.assign(set, { status:'done', marks:keepFavorites(photos, old.marks), sure:old.sure });
       S.sets.push(set);
@@ -252,7 +288,7 @@ async function find() {
     say(`${S.sets.length ? `${plural(n, 'photo')} in ${plural(S.sets.length, 'set')}, out of ${total.toLocaleString()} in the album.` : ''}${back ? ` ${plural(back, 'set')} already chosen last time.` : ''}${others ? ` Left out ${plural(others, 'photo')} that belong${others === 1 ? 's' : ''} to other people.` : ''}`.trim());
     $('empty').textContent = 'No similar photos found. Under Options, try a longer gap or a looser match.';
   } catch (e) { say(''); warn(e.message, e instanceof SignedOut); }
-  S.finding = false; $('album').disabled = false; $('find').disabled = !$('album').value; drawAll();
+  S.finding = false; $('album').disabled = $('find').disabled = false; drawAll();
 }
 
 /* ---------- the model on this computer ---------- */
@@ -292,8 +328,11 @@ function drawModel(ok, bad = false) {
   $('connect').lastChild.textContent = ok ? 'Check again' : 'Connect';
 }
 async function picture(p) {
-  const img = await loadPhoto(p, 'preview'), k = Math.min(1, +$('detail').value / Math.max(img.naturalWidth, img.naturalHeight));
-  const c = h('canvas', { width:Math.round(img.naturalWidth * k), height:Math.round(img.naturalHeight * k) });
+  const full = $('detail').value === 'original'; let img;
+  try { img = await loadPhoto(p, full ? 'fullsize' : 'preview'); } catch (e) { if (!full || e instanceof Fatal) throw e; img = await loadPhoto(p, 'preview'); }
+  const w = img.naturalWidth, t = img.naturalHeight, k = Math.min(1, full ? Math.sqrt(MOST_PIXELS / (w * t)) : +$('detail').value / Math.max(w, t));
+  if (full && w * t < Math.min(MOST_PIXELS, p.pixels) * .9) S.smaller.add(p.id);
+  const c = h('canvas', { width:Math.floor(w * k), height:Math.floor(t * k) });
   c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
   return c.toDataURL('image/jpeg', .88);
 }
@@ -394,7 +433,7 @@ async function run(only) {
   if (!S.model) { await connect(); if (!S.model) return; }
   S.running = true; S.stop = new AbortController(); const { signal } = S.stop;
   warn(''); say(''); $('live').hidden = false; $('find').disabled = $('album').disabled = true; refresh();
-  let failed = 0, stopped = false;
+  let failed = 0, stopped = false; S.smaller = new Set();
   for (const set of list) {
     if (signal.aborted) break;
     if (set.status === 'trashed' || (!only && set.status === 'done')) continue;      // handled by hand while the model was busy
@@ -416,7 +455,8 @@ async function run(only) {
     if (stopped) break;
   }
   if (!only && !signal.aborted && !stopped) toast('Finished. Look through the sets and change anything you disagree with.');
-  S.running = false; S.stop = null; $('live').hidden = true; $('album').disabled = false; $('find').disabled = !$('album').value;
+  if (S.smaller.size) toast(`${plural(S.smaller.size, 'photo')} went at preview size, because Immich has no full-size version. An admin can turn that on in Immich’s image settings.`);
+  S.running = false; S.stop = null; $('live').hidden = true; $('album').disabled = $('find').disabled = false;
   document.title = 'Similar photos'; refresh();
 }
 
@@ -597,7 +637,7 @@ function exportResults() {
 
 /* ---------- wiring ---------- */
 $('theme').onclick = () => theme(true); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => theme());
-$('album').onchange = () => { $('find').disabled = !$('album').value; }; $('find').onclick = find;
+$('album').onclick = openAlbums; $('albumSearch').oninput = drawAlbums; $('albumSearch').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); }; $('find').onclick = find;
 $('connect').onclick = () => connect();
 $('start').onclick = () => { if (S.running) { S.stop.abort(); drawStatus(); } else if (!S.model) connect(); else run(); };
 $('trashAll').onclick = trashAll; $('undo').onclick = () => restore(S.undo.at(-1)); $('export').onclick = exportResults;

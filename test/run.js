@@ -13,10 +13,13 @@ const PHOTOS = [];
   PHOTOS.push({ id:uid(n), g, j, type:'IMAGE', ownerId:ME, isTrashed:false, isOffline:false, isFavorite:g === 1 && j === 1, originalFileName:`IMG_${1000 + n}<b>.JPG`, width:4032, height:3024, thumbhash:'ab+c/d==', localDateTime:`2026-08-0${g + 1}T10:00:${String(j).padStart(2, '0')}.000Z`, exifInfo:{ fileSizeInByte:3500000 + n * 91000 } }); } });
 PHOTOS.push({ ...PHOTOS[0], id:uid(500), g:9, j:0, localDateTime:'2026-08-01T10:00:04.000Z' });                       // same moment, other colours: must not be grouped
 PHOTOS.push({ ...PHOTOS[0], id:uid(501), j:1, ownerId:OTHER, localDateTime:'2026-08-01T10:00:01.500Z' });              // someone else's photo in a shared album
-function svg({ g, j }) {
+const owner = (id, name) => [{ role:'owner', user:{ id, name } }], album = (n, albumName, startDate, endDate, assetCount, cover, more) => ({ id:uid(n), albumName, startDate, endDate, assetCount, albumThumbnailAssetId:cover && uid(cover), shared:false, albumUsers:owner(ME, 'Alex Sample'), ...more });
+const ALBUMS = [album(5001, 'Garden', '2025-12-30', '2025-12-31', 12, 9), album(5002, 'Just made', undefined, undefined, 0, null), album(5000, 'Beach & <i>sun</i>', '2026-08-01', '2026-08-05', PHOTOS.length, 1),
+  album(5003, 'Winter walk', '2026-01-01', '2026-01-01', 40, 11), album(5004, 'City weekend', '2026-07-30', '2026-08-02', 85, 4, { shared:true, albumUsers:owner(OTHER, 'Sam') }), album(5005, 'Cover is gone', '2025-12-01', '2025-12-02', 7, 7777)];
+function svg({ g, j }, w = 1280) {
   const [a, b, c] = [['#8ec5ff', '#ffe0b0', '#3f7d4e'], ['#ffb38a', '#ffd9c2', '#7a4a6b'], ['#a7d8e8', '#eaf6e9', '#c9a66b'], ['#5a6fb5', '#c7b5e0', '#2f3b5c'], ['#f4d58d', '#fdf3d7', '#8a9a5b']][g] || ['#ff2020', '#300', '#0f0'];
   const x = 640 + (j % 3 - 1) * 14, shut = j % 3 === 1, eye = dx => shut ? `<path d="M${x + dx - 20} 420q20 14 40 0" stroke="#333" stroke-width="7" fill="none"/>` : `<circle cx="${x + dx}" cy="420" r="13" fill="#333"/>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="960"><defs><linearGradient id="s" x2="0" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient><filter id="f"><feGaussianBlur stdDeviation="${j % 3 === 2 ? 9 : 0}"/></filter></defs><g filter="url(#f)"><rect width="1280" height="960" fill="url(#s)"/><circle cx="1010" cy="210" r="75" fill="#fff" opacity=".7"/><path d="M0 640Q320 470 660 640T1280 590V960H0Z" fill="${c}"/><path d="M${x - 210} 960q0-270 210-270t210 270Z" fill="${a}"/><circle cx="${x}" cy="440" r="165" fill="#e9b99a"/><path d="M${x - 170} 420q10-190 170-190t170 190q-80-90-170-90t-170 90" fill="#4a3426"/>${eye(-58)}${eye(58)}<path d="M${x - 50} 510q50 ${shut ? 14 : 52} 100 0" stroke="#a04040" stroke-width="9" fill="none"/></g></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 960" width="${w}" height="${w * .75}"><defs><linearGradient id="s" x2="0" y2="1"><stop stop-color="${a}"/><stop offset="1" stop-color="${b}"/></linearGradient><filter id="f"><feGaussianBlur stdDeviation="${j % 3 === 2 ? 9 : 0}"/></filter></defs><g filter="url(#f)"><rect width="1280" height="960" fill="url(#s)"/><circle cx="1010" cy="210" r="75" fill="#fff" opacity=".7"/><path d="M0 640Q320 470 660 640T1280 590V960H0Z" fill="${c}"/><path d="M${x - 210} 960q0-270 210-270t210 270Z" fill="${a}"/><circle cx="${x}" cy="440" r="165" fill="#e9b99a"/><path d="M${x - 170} 420q10-190 170-190t170 190q-80-90-170-90t-170 90" fill="#4a3426"/>${eye(-58)}${eye(58)}<path d="M${x - 50} 510q50 ${shut ? 14 : 52} 100 0" stroke="#a04040" stroke-width="9" fill="none"/></g></svg>`;
 }
 
 function fakeImmich(st) {
@@ -31,22 +34,25 @@ function fakeImmich(st) {
     if (p === '/api/users/me') return send(200, { id:st.user, name:'Alex Sample', email:'alex@example.com' });
     if (p === '/api/server/features' && st.noCheck) return r.destroy();
     if (p === '/api/server/features') return send(200, { trash:st.trash });
-    if (p === '/api/albums' && q.method === 'GET') return send(200, [{ id:uid(5000), albumName:'Beach & <i>sun</i>', assetCount:PHOTOS.length }]);
+    if (p === '/api/albums' && q.method === 'GET') return send(200, ALBUMS);
     if (p === '/api/duplicates' && q.method === 'GET') return send(200, st.dups);
     if (p === '/api/search/metadata') { const { page } = JSON.parse(body); return setTimeout(send, st.wait, 200, { assets:{ items:PHOTOS.slice((page - 1) * 20, page * 20).map(a => ({ ...a, isTrashed:st.gone.has(a.id), isFavorite:a.isFavorite || st.fav.has(a.id) })), nextPage:page * 20 < PHOTOS.length ? String(page + 1) : null } }); }
+    const o = p.match(/^\/api\/assets\/(.+)\/original$/); if (o) { r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(PHOTOS.find(a => a.id === o[1]), 4032)); }
     const m = p.match(/^\/api\/assets\/(.+)\/thumbnail$/);
-    if (m) { if (st.bad.has(m[1]) && url.searchParams.get('size') === 'preview') return send(404, {}); if (url.searchParams.get('edited') !== 'true') return send(400, {}); r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(PHOTOS.find(a => a.id === m[1]))); }
+    if (m && url.searchParams.get('size') === 'fullsize') { const heic = st.heic.has(m[1]) || url.searchParams.get('edited') === 'true'; r.writeHead(302, { Location:heic ? 'thumbnail?size=preview&edited=true' : 'original?edited=false' }); return r.end(); }
+    if (m) { if (st.bad.has(m[1]) && url.searchParams.get('size') === 'preview') return send(404, {}); if (url.searchParams.get('edited') !== 'true') return send(400, {}); if (!PHOTOS.some(a => a.id === m[1])) return send(404, {}); r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(PHOTOS.find(a => a.id === m[1]))); }
     if (p === '/api/assets' && q.method === 'DELETE') { let ids; try { ({ ids } = JSON.parse(body)); } catch { return send(400, { message:'Invalid JSON' }); } if ((ids ||= []).some(i => st.lost.has(i))) return send(400, { message:'Not found or no asset.delete access' }); ids.forEach(i => st.gone.add(i)); return st.cut ? r.destroy() : setTimeout(send, st.wait, 204); }
     if (p === '/api/trash/restore/assets') { if (st.lost.size) return send(400, { message:'Not found or no asset.delete access' }); JSON.parse(body).ids.forEach(i => st.gone.delete(i)); return send(200, { count:1 }); }
     send(404, { message:'nope' });
   }); };
 }
+function jpegSize(url) { const b = Buffer.from(url.split(',')[1], 'base64'); for (let i = 2; i < b.length; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xc2) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)]; }
 function fakeModel(st, origin) {
   return (q, r) => { let body = ''; q.on('data', d => body += d).on('end', async () => {
     if (st.cors) { r.setHeader('Access-Control-Allow-Origin', origin); r.setHeader('Access-Control-Allow-Headers', 'content-type'); }
     if (q.method === 'OPTIONS') { r.statusCode = 204; return r.end(); }
     if (q.url === '/v1/models') return st.modelOff ? r.destroy() : r.end('{"data":[{"id":"sample-vision"},{"id":"other-vision"}]}');
-    const d = JSON.parse(body), pics = d.messages[0].content.filter(c => c.type === 'image_url'); st.asked.push({ n:pics.length, turns:d.messages.length, body, cookie:q.headers.cookie });
+    const d = JSON.parse(body), pics = d.messages[0].content.filter(c => c.type === 'image_url'); st.asked.push({ sizes:pics.map(c => jpegSize(c.image_url.url)), n:pics.length, turns:d.messages.length, body, cookie:q.headers.cookie });
     if (st.plain && d.response_format) { r.statusCode = 400; return r.end('{"error":{"message":"response_format is not supported"}}'); }
     if (st.asked.length === st.signOutAt) st.signedIn = false;
     const s = x => r.write('data: ' + JSON.stringify({ choices:[x] }) + '\n\n');
@@ -61,7 +67,7 @@ function fakeModel(st, origin) {
 let port = 9200, browser, bad = 0; process.setMaxListeners(30);
 async function world(name, opt, body) {
   const [web, im, ll] = [port++, port++, port++], origin = `http://immich.localhost:${web}`, checks = [];
-  const st = { signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), fav:new Set(), lost:new Set(), dups:[], wait:0, ...opt };
+  const st = { signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), fav:new Set(), lost:new Set(), heic:new Set(), dups:[], wait:0, ...opt };
   const a = http.createServer(fakeImmich(st)).listen(im), b = http.createServer(fakeModel(st, origin)).listen(ll);
   const conf = path.join(os.tmpdir(), `similar-${web}.caddy`);
   fs.writeFileSync(conf, `{\n\tadmin off\n\tauto_https off\n}\n${origin} {\n\timport ${ROOT}/cleaner.caddy 127.0.0.1:${im} ${ROOT}\n\treverse_proxy 127.0.0.1:${im}\n}\n`);
@@ -74,7 +80,8 @@ async function world(name, opt, body) {
     until:async (f, ms = 20000) => { for (const end = Date.now() + ms; ; await sleep(40)) { if (await page.evaluate(f).catch(() => false)) return; if (Date.now() > end) throw new Error('waited too long for ' + f); } },
     req:(m, p, headers = {}, data) => new Promise((res, rej) => { const r = http.request({ host:'127.0.0.1', port:web, method:m, path:p, headers:{ Host:`immich.localhost:${web}`, ...(data ? { 'Content-Length':data.length } : {}), ...headers } }, x => { let t = ''; x.on('data', d => t += d).on('end', () => res({ code:x.statusCode, text:t, h:x.headers })); }); r.on('error', rej); r.end(data); }),
     open:async () => { await page.goto(origin + TOOL + '/'); await w.until('!document.getElementById("album").disabled'); },
-    find:async () => { await page.selectOption('#album', { index:1 }); await page.click('#find'); await w.until('!document.getElementById("find").disabled'); },
+    pick:async () => { await page.click('#album'); await page.click(`[data-album="${uid(5000)}"]`); },
+    find:async () => { await w.pick(); await page.click('#find'); await w.until('!document.getElementById("find").disabled'); },
     model:async () => { await page.click('#openOptions'); await page.fill('#llm', `http://127.0.0.1:${ll}/v1`); await page.click('#saveOptions'); await page.click('#connect'); },
     removed:() => st.calls.filter(c => c.m === 'DELETE') };
   try {
@@ -158,12 +165,12 @@ const TESTS = {
     st.signedIn = true; await page.click('#start'); await until('S.running'); await until('!S.running'); ck('carries on after signing in', await page.evaluate('S.sets.every(s => s.status === "done")'));
     st.user = OTHER; await page.click('#trashAll'); await page.click('#askYes'); await page.waitForNavigation({ timeout:5000 }).catch(() => {}); await until('S.me'); ck('someone else signs in: starts afresh, nothing trashed', [await page.evaluate('S.sets.length'), removed().length], [0, 0]); ck('and without a question', asked, []);
   }],
-  'trash and undo, the hard cases': [{}, async ({ st, page, open, find, until, ck, removed }) => {
+  'trash and undo, the hard cases': [{}, async ({ st, page, open, find, pick, until, ck, removed }) => {
     const text = () => page.innerText('#alertText'), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .pick`), idle = () => until('!S.trashing && !S.finding');
     await open(); await find(); await flip(1, 2); await flip(2, 1); await flip(4, 3); await flip(5, 3);
     await page.click('#set-1 .danger'); await until('S.undo.length === 1 && !S.trashing'); await page.click('#set-2 .danger'); await until('S.undo.length === 2 && !S.trashing');
     await page.click('.toast:nth-child(1) button'); await until('S.undo.length === 1 && !S.trashing'); ck('Undo on a message is about that message', [...st.gone], [uid(4)]);
-    await page.selectOption('#album', { index:1 }); await page.click('#find'); await idle(); await page.click('#undo'); await until('!S.undo.length && !S.trashing'); ck('Undo survives a new search', st.gone.size, 0);
+    await pick(); await page.click('#find'); await idle(); await page.click('#undo'); await until('!S.undo.length && !S.trashing'); ck('Undo survives a new search', st.gone.size, 0);
     await page.click('#find'); await idle(); ck('and the choices are still there', await page.evaluate('S.sets.map(s => out(s).length)'), [1, 0, 0, 1, 1]);
     await page.evaluate('window.kept5 = document.getElementById("set-5"); document.getElementById("set-4").scrollIntoView()'); const top = () => page.evaluate('document.getElementById("set-4").getBoundingClientRect().top');
     st.wait = 300; await page.click('#set-4 .danger'); await until('S.trashing'); const y = await top(); await page.evaluate('keepAll(S.sets[3]); flip(S.sets[3], S.sets[3].photos[0])'); ck('no changes while it is on its way', await page.evaluate('[out(S.sets[3]).length, document.getElementById("sets").inert]'), [1, true]); await idle(); st.wait = 0;
@@ -173,6 +180,17 @@ const TESTS = {
     await flip(2, 1); st.lost.add(uid(2)); await page.click('#trashAll'); await page.click('#askYes'); await idle(); ck('one refused set does not stop the others', await page.evaluate('S.sets.map(s => s.status)'), ['done', 'trashed', 'waiting', 'trashed', 'trashed']); ck('and says which', /Not found/.test(await page.innerText('#set-1')));
     await page.click('#undo'); await idle(); ck('a failed Undo claims nothing', [/didn’t work/.test(await text()), /are still in/.test(await text())], [true, false]); st.lost.clear();
     st.wait = 300; await page.click('#find'); await until('S.finding'); ck('old sets are locked during a search', await page.evaluate('[document.getElementById("sets").inert, document.getElementById("trashAll").disabled]'), [true, true]); await idle();
+  }],
+  'album picker': [{ dark:true }, async ({ st, page, open, until, ck, shot }) => {
+    await open(); ck('nothing chosen yet', [(await page.innerText('#album')).trim(), await page.isDisabled('#find')], ['Choose an album', true]); await page.click('#album');
+    const seen = () => page.evaluate('[...document.querySelectorAll("#albumList section")].map(s => [s.querySelector("h3").firstChild.textContent, ...[...s.querySelectorAll("b")].map(b => b.textContent)])');
+    ck('by month, newest first', await seen(), [['August 2026', 'Beach & <i>sun</i>', 'City weekend'], ['January 2026', 'Winter walk'], ['December 2025', 'Garden', 'Cover is gone'], ['No photos yet', 'Just made']]);
+    await until('document.querySelectorAll("#albumList img.cover").length === 4 && [...document.querySelectorAll("#albumList img.cover")].every(i => i.naturalWidth)'); ck('covers, and a placeholder where there is none', await page.locator('#albumList span.cover').count(), 2);
+    ck('names are text', await page.locator('#albumList i').count(), 0); ck('an empty album can’t be chosen', await page.isDisabled(`[data-album="${uid(5002)}"]`)); ck('says whose it is', /Shared by Sam/.test(await page.innerText(`[data-album="${uid(5004)}"]`))); await shot('10-albums');
+    await page.fill('#albumSearch', 'WALK'); ck('search', await seen(), [['January 2026', 'Winter walk']]); await page.keyboard.press('Enter'); ck('Enter in the search keeps it open', await page.evaluate('document.getElementById("albums").open'));
+    await page.click('#albumList .album'); ck('chosen', [/Winter walk/.test(await page.innerText('#album')), await page.isDisabled('#find')], [true, false]); await shot('11-picked');
+    await page.reload(); await until('!document.getElementById("album").disabled'); ck('remembered', /Winter walk/.test(await page.innerText('#album')));
+    await page.setViewportSize({ width:390, height:800 }); await page.click('#album'); await page.waitForTimeout(200); await shot('12-albums-phone'); ck('fits a phone', await page.evaluate('document.querySelector("#albums .body").scrollWidth <= document.querySelector("#albums .body").clientWidth'));
   }],
   'saved choices': [{ think:true, plain:true }, async ({ st, page, open, find, model, until, ck, req }) => {
     await open(); await model(); await until('S.model'); await page.click('#openOptions'); await page.selectOption('#model', 'other-vision'); await page.click('#saveOptions'); await find();
@@ -185,6 +203,12 @@ const TESTS = {
     await how('time'); ck('other options don’t cost you choices', await page.evaluate('S.sets.map(s => s.status)'), Array(5).fill('done'));
     st.modelOff = false; await page.reload(); await until('S.model'); ck('the model is remembered', await page.evaluate('document.getElementById("model").value'), 'other-vision');
     await find(); await page.evaluate('Storage.prototype.setItem = () => { throw new Error("full"); }'); await page.click('#set-3 .photo:nth-child(2) .pick'); ck('says when nothing can be saved', /storage is full/.test(await page.innerText('#toasts')));
+  }],
+  'photo size': [{}, async ({ st, page, open, find, model, until, ck }) => {
+    const size = async v => { await page.click('#openOptions'); await page.selectOption('#detail', v); await page.click('#saveOptions'); st.asked.length = 0; await page.evaluate('void run(S.sets[0])'); await until('S.running'); await until('!S.running'); return st.asked[0].sizes; };
+    await open(); await model(); await until('S.model'); await find(); st.heic.add(uid(2));
+    ck('1024', (await size('1024'))[0], [1024, 768]); ck('1440 never enlarges the preview', (await size('1440'))[0], [1280, 960]); ck('no message about size', await page.locator('.toast').count(), 0);
+    ck('original, up to what the model reads; preview where there is none', await size('original'), [[2069, 1551], [1280, 960], [2069, 1551]]); ck('says so', /1 photo went at preview size/.test(await page.innerText('#toasts')));
   }],
   'failing photos': [{}, async ({ st, page, open, find, model, until, ck }) => {
     await open(); await model(); await until('S.model'); await find(); [1, 4, 6].forEach(n => st.bad.add(uid(n)));
