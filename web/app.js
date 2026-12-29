@@ -46,11 +46,13 @@ const ICONS = {
   save:'M2 12H4V17H20V12H22V17C22 18.11 21.11 19 20 19H4C2.9 19 2 18.11 2 17V12M12 15L17.55 9.54L16.13 8.13L13 11.25V2H11V11.25L7.88 8.13L6.46 9.55L12 15Z',
   open:'M14,3V5H17.59L7.76,14.83L9.17,16.24L19,6.41V10H21V3M19,19H5V5H12V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V12H19V19Z',
   alert:'M12,2L1,21H23M12,6L19.53,19H4.47M11,10V14H13V10M11,16V18H13V16',
+  compare:'M19,3H14V5H19V18L14,12V21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3M10,18H5L10,12M10,3H5C3.89,3 3,3.89 3,5V19A2,2 0 0,0 5,21H10V23H12V1H10V3Z',
+  grip:'M18,16V13H15V22H13V2H15V11H18V8L22,12L18,16M2,12L6,16V13H9V22H11V2H9V11H6V8L2,12Z',
   back:'M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z',
   link:'M4,1C2.89,1 2,1.89 2,3V7C2,8.11 2.89,9 4,9H1V11H13V9H10C11.11,9 12,8.11 12,7V3C12,1.89 11.11,1 10,1H4M4,3H10V7H4V3M3,13V18L3,20H10V18H5V13H3M14,13C12.89,13 12,13.89 12,15V19C12,20.11 12.89,21 14,21H11V23H23V21H20C21.11,21 22,20.11 22,19V15C22,13.89 21.11,13 20,13H14M14,15H20V19H14V15Z',
 };
 
-const S = { me:null, albums:[], pick:'', album:null, sets:[], model:false, last:{ connected:false, model:'' }, mode:'me', compare:false, finding:false, running:false, trashing:false, leaving:false, stop:null, filter:'all', times:[], undo:[], view:null };
+const S = { me:null, albums:[], pick:'', album:null, sets:[], model:false, last:{ connected:false, model:'' }, mode:'me', compare:false, finding:false, running:false, trashing:false, leaving:false, wipe:false, stop:null, filter:'all', times:[], undo:[], view:null };
 const $ = id => document.getElementById(id);
 
 // A set keeps your picks and the AI's apart. Which of the two counts depends on who picks: S.mode is 'me', 'ai' or 'both'.
@@ -163,7 +165,7 @@ function saveChoices() {
   S.full = !ok;
 }
 const OPTIONS = ['how', 'gap', 'alike', 'llm', 'effort', 'detail', 'atOnce', 'maxKeep', 'criteria'];
-function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:S.pick, mode:S.mode }); }
+function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:S.pick, mode:S.mode, wipe:S.wipe }); }
 
 /* ---------- start-up ---------- */
 function theme(flip) {            // shares Immich's own light or dark setting
@@ -179,7 +181,7 @@ function frame() {
   const at = (href, name, i, here) => h('a', { href, className:here ? 'here' : '' }, icon(i), name);
   $('sidebar').append(at('/photos', 'Photos', 'photos'), at('/explore', 'Explore', 'search'), at('/sharing', 'Sharing', 'share'), h('p', {}, 'Library'),
     at('/favorites', 'Favorites', 'heartO'), at('/albums', 'Albums', 'album'), at('/utilities', 'Utilities', 'toolbox', true), at('/archive', 'Archive', 'archive'), at('/locked', 'Locked Folder', 'lock'), at('/trash', 'Trash', 'trash'));
-  for (const [id, i] of Object.entries({ find:'search', export:'save', openOptions:'cog', connect:'link', undo:'undo', closeOptions:'close', closeAlbums:'close', vClose:'back', vPrev:'left', vNext:'right', vOpen:'open', vKeep:'check', vTrash:'trash' })) $(id).prepend(icon(i));
+  for (const [id, i] of Object.entries({ find:'search', export:'save', openOptions:'cog', connect:'link', undo:'undo', closeOptions:'close', closeAlbums:'close', vClose:'back', vPrev:'left', vNext:'right', vOpen:'open', vWipe:'compare', vKeep:'check', vTrash:'trash' })) $(id).prepend(icon(i));
   $('criteria').value = CRITERIA; $('llm').value = 'http://127.0.0.1:8080';
 }
 function drawAvatar() {
@@ -230,7 +232,7 @@ async function boot() {
     for (const k of OPTIONS) if (old[k] != null) { const was = $(k).value; $(k).value = old[k]; if ($(k).selectedIndex === -1) $(k).value = was; }
     S.last = { connected:!!old.connected, model:old.model || '' };
     S.mode = old.mode || (old.connected ? 'ai' : 'me');      // whoever used the AI before there was a choice keeps it
-    drawMode(); drawModel(false); if (S.last.connected && S.mode !== 'me') connect(true);   // only then: a first visit should not set off a permission question
+    S.wipe = !!old.wipe; drawMode(); drawModel(false); if (S.last.connected && S.mode !== 'me') connect(true);   // only then: a first visit should not set off a permission question
     S.albums = (await getJson('/api/albums')).sort((a, b) => newest(b) - newest(a) || a.albumName.localeCompare(b.albumName));
     if (S.albums.some(a => a.id === old.album)) S.pick = old.album;
     drawPicked(); $('album').disabled = !S.albums.length; $('find').disabled = !S.pick;
@@ -489,9 +491,9 @@ async function run(only) {
       const t0 = performance.now();
       try {
         const who = sameUser(); who.catch(() => {});      // asked alongside, so the model needn't wait for it
-        const { marks, sure } = await judge(set, signal, () => { const s = upNext(); return s && partsOf(s.photos)[0]; }, t => think(set, t)); await who;
+        const { marks, sure } = await judge(set, signal, () => { const s = upNext(); return s && partsOf(s.photos)[0]; }, t => think(set, t));
         Object.assign(set, { ai:marks, sure, hand:false }); failed = 0;
-        S.times.push((performance.now() - t0) / 1000 / set.photos.length / workers); saveChoices();
+        S.times.push((performance.now() - t0) / 1000 / set.photos.length / workers); saveChoices(); await who;      // last, so that a finished answer is kept even if the sign-in just ended
       } catch (e) {
         if (signal.aborted) {}
         else if (e instanceof Fatal) { if (!stopped) warn(e.message, e instanceof SignedOut); stopped = true; }
@@ -656,9 +658,9 @@ function keepAll(set) {
 function view(set, i) {
   S.view = { set, i, to:null };
   $('slides').replaceChildren(...set.photos.map(p => h('img', { alt:p.file, draggable:false, src:photoUrl(p) })));
-  $('film').replaceChildren(...set.photos.map((p, n) => h('button', { 'aria-label':`Photo ${n + 1}`, onclick:() => go(n) }, h('img', { alt:'', draggable:false, src:photoUrl(p) }))));
+  $('film').replaceChildren(...set.photos.map((p, n) => h('button', { 'aria-label':`Photo ${n + 1}`, onclick:() => S.wipe ? inOut(n) : go(n) }, h('img', { alt:'', draggable:false, src:photoUrl(p) }))));
   if (!$('viewer').open) $('viewer').showModal();
-  drawView(); slideTo(i, 'instant');
+  drawView(); slideTo(i, 'instant'); if (S.wipe) startWipe(); else setWipe(false);
 }
 function drawView() {
   const { set, i } = S.view, p = set.photos[i], m = set.marks[p.id], ai = S.compare && !set.final && aiSays(set, p);
@@ -666,7 +668,8 @@ function drawView() {
     img.classList.toggle('now', n === i);
     const url = photoUrl(set.photos[n], 'preview'); if (Math.abs(n - i) < 2 && img.dataset.big !== url) { img.dataset.big = url; const big = new Image(); big.onload = () => { img.src = url; }; big.src = url; }      // small first, sharp once loaded
   });
-  [...$('film').children].forEach((b, n) => { const k = set.marks[set.photos[n].id]; b.className = k ? (k.keep ? 'keep' : 'trash') : ''; b.setAttribute('aria-current', String(n === i)); });
+  [...$('film').children].forEach((b, n) => { const k = set.marks[set.photos[n].id]; b.className = k ? (k.keep ? 'keep' : 'trash') : ''; b.setAttribute('aria-current', String(n === i)); if (S.wipe && S.view.shown?.includes(n)) b.classList.add('in'); });
+  drawTags();
   const strip = $('film'), now = strip.children[i]; strip.scrollTo({ left:now.offsetLeft - (strip.clientWidth - now.offsetWidth) / 2, behavior:'smooth' });
   $('vPrev').disabled = i === 0; $('vNext').disabled = i === set.photos.length - 1; $('vCount').textContent = `${i + 1} / ${set.photos.length}`;
   $('vWhy').textContent = ai ? `${m ? `You: ${m.keep ? 'keep' : 'trash'}. ` : ''}AI: ${ai.keep ? 'keep' : 'trash'}. ${ai.why}` : m?.why || p.file;
@@ -679,7 +682,10 @@ function go(n) {
   const v = S.view; if (n < 0 || n >= v.set.photos.length || n === v.i) return;
   v.i = v.to = n; drawView(); slideTo(n, matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth');
 }
-const step = d => go(S.view.i + d);
+function step(d) {
+  const v = S.view; if (!S.wipe) return go(v.i + d);
+  const n = v.shown[v.shown.indexOf(v.i) + d]; if (n != null) choose(n);      // only among the photos being compared
+}
 function vPick(keep) { const { set, i } = S.view; pick(set, set.photos[i], keep); drawView(); }
 $('slides').onscroll = () => {      // a swipe decides the photo; while sliding to a chosen one, that one stays chosen however long it takes
   const v = S.view, left = $('slides').scrollLeft;
@@ -689,8 +695,88 @@ $('slides').onscroll = () => {      // a swipe decides the photo; while sliding 
 };
 $('slides').onscrollend = () => { if (S.view.to != null) slideTo(S.view.to, 'instant'); };      // cut short on the way
 $('slides').onpointerdown = $('slides').ontouchstart = () => { S.view.to = null; };      // your finger takes over
+
+// Comparing: the photos lie on top of each other, each shows between two sliders. Zooming and moving goes for all of them.
+const MOST_SHOWN = 4;             // to begin with; the strip adds and removes
+function setWipe(on) {
+  const v = S.view; S.wipe = on && v.set.photos.length > 1; if (S.me) saveOptions();
+  $('viewer').classList.toggle('wiping', S.wipe); $('vWipe').setAttribute('aria-pressed', String(S.wipe)); $('vWipe').hidden = v.set.photos.length < 2;
+  if (S.wipe) startWipe(); else { v.shown = null; $('wipe').replaceChildren(); drawView(); slideTo(v.i, 'instant'); }
+}
+function startWipe() {
+  const v = S.view, n = v.set.photos.length, from = Math.max(0, Math.min(v.i - 1, n - MOST_SHOWN));
+  if (n < 2) return $('viewer').classList.remove('wiping');
+  $('viewer').classList.add('wiping'); $('vWipe').hidden = false; $('vWipe').setAttribute('aria-pressed', 'true');
+  v.zoom = { z:1, x:0, y:0 }; lay(v.set.photos.map((_, k) => k).slice(from, from + MOST_SHOWN));
+}
+function lay(shown) {
+  const v = S.view; v.shown = shown; v.cuts = shown.map((_, k) => k / shown.length).concat(1);
+  if (!shown.includes(v.i)) v.i = v.to = shown[0];
+  $('wipe').replaceChildren(
+    ...shown.map(n => { const img = h('img', { alt:v.set.photos[n].file, draggable:false, onload:fitWipe, src:photoUrl(v.set.photos[n]) }), big = new Image(); big.onload = () => { img.src = big.src; }; big.src = photoUrl(v.set.photos[n], 'preview'); return h('div', { className:'layer', 'data-n':n }, img); }),
+    ...shown.slice(1).map((n, k) => h('button', { className:'bar-v', role:'slider', 'aria-label':`Between photo ${shown[k] + 1} and ${n + 1}`, 'aria-valuemin':0, 'aria-valuemax':100, onpointerdown:e => dragBar(e, k + 1), onkeydown:e => { const d = { ArrowLeft:-.02, ArrowRight:.02 }[e.key]; if (d) { e.preventDefault(); moveBar(k + 1, v.cuts[k + 1] + d); } } }, icon('grip'))),
+    ...shown.map(n => h('button', { className:'tag', 'data-n':n, 'aria-label':`Photo ${n + 1}`, onclick:() => choose(n) }, String(n + 1))));
+  fitWipe(); placeWipe(); drawView();
+}
+function choose(n) { S.view.i = S.view.to = n; drawView(); slideTo(n, 'instant'); }
+function inOut(n) {
+  const v = S.view, rest = v.shown.filter(k => k !== n);
+  if (rest.length === v.shown.length) { v.i = v.to = n; lay([...rest, n].sort((a, b) => a - b)); } else if (rest.length > 1) lay(rest); else choose(n);
+}
+function fitWipe() {               // as large as fits, in the shape of the first photo that has loaded
+  const img = [...$('wipe').querySelectorAll('img')].find(i => i.naturalWidth); if (!img) return;
+  const { clientWidth:w, clientHeight:t } = $('stage'), k = Math.min(w / img.naturalWidth, t / img.naturalHeight);
+  $('wipe').style.width = `${img.naturalWidth * k}px`; $('wipe').style.height = `${img.naturalHeight * k}px`; moveZoom(0, 0);
+}
+function placeWipe() {
+  const { cuts } = S.view, box = $('wipe'), pct = x => `${x * 100}%`;
+  box.querySelectorAll('.layer').forEach((l, k) => { l.style.clipPath = `inset(0 ${pct(1 - cuts[k + 1])} 0 ${pct(cuts[k])})`; });
+  box.querySelectorAll('.bar-v').forEach((b, k) => { b.style.left = pct(cuts[k + 1]); b.setAttribute('aria-valuenow', Math.round(cuts[k + 1] * 100)); });
+  box.querySelectorAll('.tag').forEach((t, k) => { t.style.left = pct((cuts[k] + cuts[k + 1]) / 2); t.hidden = cuts[k + 1] - cuts[k] < .04; });
+}
+function moveBar(k, x) {           // a slider pushes the others along, so any photo can be opened up fully
+  const { cuts } = S.view, last = cuts.length - 1; cuts[k] = Math.min(1, Math.max(0, x));
+  for (let j = k + 1; j < last; j++) cuts[j] = Math.max(cuts[j], cuts[j - 1]);
+  for (let j = k - 1; j > 0; j--) cuts[j] = Math.min(cuts[j], cuts[j + 1]);
+  placeWipe();
+}
+function dragBar(e, k) {
+  const bar = e.currentTarget, at = $('wipe').getBoundingClientRect(), { cuts } = S.view; e.stopPropagation(); bar.setPointerCapture(e.pointerId);
+  // sliders that were pushed together lie on one spot: which one you mean shows from the way you pull
+  const here = cuts[k], grab = (e.clientX - at.left) / at.width - here; let sure = false;
+  bar.onpointermove = m => {
+    const x = (m.clientX - at.left) / at.width - grab;
+    if (!sure && x !== here) { sure = true; if (x < here) while (k > 1 && cuts[k - 1] === here) k--; else while (k < cuts.length - 2 && cuts[k + 1] === here) k++; }
+    moveBar(k, x);
+  };
+  bar.onpointerup = bar.onpointercancel = () => { bar.onpointermove = null; };
+}
+function drawTags() {
+  const { set, i } = S.view;
+  for (const t of $('wipe').querySelectorAll('.tag')) { const n = +t.dataset.n, m = set.marks[set.photos[n].id]; t.className = 'tag' + (m ? (m.keep ? ' keep' : ' trash') : '') + (n === i ? ' now' : ''); }
+}
+function moveZoom(dx, dy) {
+  const { zoom } = S.view, box = $('wipe'), hold = (v, size) => Math.min(0, Math.max(size * (1 - zoom.z), v));
+  zoom.x = hold(zoom.x + dx, box.clientWidth); zoom.y = hold(zoom.y + dy, box.clientHeight);
+  for (const img of box.querySelectorAll('img')) img.style.transform = `translate(${zoom.x}px,${zoom.y}px) scale(${zoom.z})`;
+  box.style.cursor = zoom.z > 1 ? 'grab' : '';
+}
+function zoomWipe(e) {             // towards the pointer
+  const { zoom } = S.view, at = $('wipe').getBoundingClientRect(), x = e.clientX - at.left, y = e.clientY - at.top, was = zoom.z;
+  zoom.z = Math.min(8, Math.max(1, was * Math.exp(-(e.deltaMode ? e.deltaY * 40 : e.deltaY) * .002)));
+  moveZoom((x - zoom.x) * (1 - zoom.z / was), (y - zoom.y) * (1 - zoom.z / was));
+}
+$('wipe').onpointerdown = e => {   // drag to move around, click to choose the photo under the pointer
+  const layer = e.target.closest('.layer'); if (!layer) return;
+  let x = e.clientX, y = e.clientY, moved = 0; $('wipe').setPointerCapture(e.pointerId);
+  $('wipe').onpointermove = m => { moved += Math.abs(m.clientX - x) + Math.abs(m.clientY - y); if (moved > 4) moveZoom(m.clientX - x, m.clientY - y); x = m.clientX; y = m.clientY; };
+  $('wipe').onpointerup = $('wipe').onpointercancel = () => { $('wipe').onpointermove = $('wipe').onpointerup = null; if (moved <= 4) choose(+layer.dataset.n); };
+};
+$('wipe').ondblclick = () => { S.view.zoom.z = 1; moveZoom(0, 0); };
+
 let turned = 0, last = 0;
 $('viewer').addEventListener('wheel', e => {
+  if (S.wipe) { e.preventDefault(); return zoomWipe(e); }
   if (e.ctrlKey) return;
   if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { S.view.to = null; return; }      // zooming and sideways scrolling work by themselves
   e.preventDefault();
@@ -698,10 +784,11 @@ $('viewer').addEventListener('wheel', e => {
   turned += e.deltaMode ? e.deltaY * 40 : e.deltaY; if (Math.abs(turned) >= 60) { step(Math.sign(turned)); turned = 0; }
 }, { passive:false });
 $('viewer').addEventListener('close', () => { const { set, i } = S.view; shown(set)?.querySelector(`[data-focus="view${set.photos[i].id}"]`)?.focus(); });
-addEventListener('resize', () => { if ($('viewer').open) slideTo(S.view.i, 'instant'); });
+addEventListener('resize', () => { if ($('viewer').open) { slideTo(S.view.i, 'instant'); fitWipe(); } });
 $('viewer').addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
-  if (e.key === 'ArrowRight') step(1); else if (e.key === 'ArrowLeft') step(-1); else if (e.key.toLowerCase() === 'k') vPick(true); else if (e.key.toLowerCase() === 'x') vPick(false); else return;
+  if (e.target.classList.contains('bar-v') && e.key.startsWith('Arrow')) return;      // moves the slider
+  if (e.key.toLowerCase() === 'c') setWipe(!S.wipe); else if (e.key === 'ArrowRight') step(1); else if (e.key === 'ArrowLeft') step(-1); else if (e.key.toLowerCase() === 'k') vPick(true); else if (e.key.toLowerCase() === 'x') vPick(false); else return;
   e.preventDefault();
 });
 
@@ -778,6 +865,6 @@ $('forget').onclick = async () => {
   if (S.finding || S.running || S.trashing) return toast(S.running ? 'Pause the AI first' : 'Wait a moment, then try again', { bad:true });
   store.forget(); S.sets.forEach(s => { if (!s.final) s.forget(); }); drawAll(); toast('Picks forgotten');
 };
-$('vPrev').onclick = () => step(-1); $('vNext').onclick = () => step(1); $('vKeep').onclick = () => vPick(true); $('vTrash').onclick = () => vPick(false); $('vClose').onclick = () => $('viewer').close();
+$('vPrev').onclick = () => step(-1); $('vNext').onclick = () => step(1); $('vWipe').onclick = () => setWipe(!S.wipe); $('vKeep').onclick = () => vPick(true); $('vTrash').onclick = () => vPick(false); $('vClose').onclick = () => $('viewer').close();
 addEventListener('beforeunload', e => { if (!S.leaving && (S.running || S.trashing)) e.preventDefault(); });
 boot();
