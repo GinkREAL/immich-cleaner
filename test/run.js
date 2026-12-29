@@ -40,7 +40,7 @@ function fakeImmich(st) {
     const o = p.match(/^\/api\/assets\/(.+)\/original$/); if (o) { r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(PHOTOS.find(a => a.id === o[1]), 4032)); }
     const m = p.match(/^\/api\/assets\/(.+)\/thumbnail$/);
     if (m && url.searchParams.get('size') === 'fullsize') { const heic = st.heic.has(m[1]) || url.searchParams.get('edited') === 'true'; r.writeHead(302, { Location:heic ? 'thumbnail?size=preview&edited=true' : 'original?edited=false' }); return r.end(); }
-    if (m) { if (st.bad.has(m[1]) && url.searchParams.get('size') === 'preview') return send(404, {}); if (url.searchParams.get('edited') !== 'true') return send(400, {}); if (!PHOTOS.some(a => a.id === m[1])) return send(404, {}); r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(PHOTOS.find(a => a.id === m[1]))); }
+    if (m) { if (st.bad.has(m[1]) && url.searchParams.get('size') === 'preview') return send(404, {}); if (url.searchParams.get('edited') !== 'true') return send(400, {}); if (!PHOTOS.some(a => a.id === m[1])) return send(404, {}); r.setHeader('Content-Type', 'image/svg+xml'); const pic = svg(PHOTOS.find(a => a.id === m[1])); st.calls.at(-1).size = url.searchParams.get('size'); return url.searchParams.get('size') === 'preview' && st.photoWait ? setTimeout(() => r.end(pic), st.photoWait) : r.end(pic); }
     if (p === '/api/assets' && q.method === 'DELETE') { let ids; try { ({ ids } = JSON.parse(body)); } catch { return send(400, { message:'Invalid JSON' }); } if ((ids ||= []).some(i => st.lost.has(i))) return send(400, { message:'Not found or no asset.delete access' }); ids.forEach(i => st.gone.add(i)); return st.cut ? r.destroy() : setTimeout(send, st.wait, 204); }
     if (p === '/api/trash/restore/assets') { if (st.lost.size) return send(400, { message:'Not found or no asset.delete access' }); JSON.parse(body).ids.forEach(i => st.gone.delete(i)); return send(200, { count:1 }); }
     send(404, { message:'nope' });
@@ -52,14 +52,15 @@ function fakeModel(st, origin) {
     if (st.cors) { r.setHeader('Access-Control-Allow-Origin', origin); r.setHeader('Access-Control-Allow-Headers', 'content-type'); }
     if (q.method === 'OPTIONS') { r.statusCode = 204; return r.end(); }
     if (q.url === '/v1/models') return st.modelOff ? r.destroy() : r.end('{"data":[{"id":"sample-vision"},{"id":"other-vision"}]}');
+    if (st.idle) st.gaps.push(Date.now() - st.idle); st.idle = 0; st.most = Math.max(st.most || 0, ++st.busy);
     const d = JSON.parse(body), pics = d.messages[0].content.filter(c => c.type === 'image_url'); st.asked.push({ sizes:pics.map(c => jpegSize(c.image_url.url)), n:pics.length, turns:d.messages.length, body, cookie:q.headers.cookie });
-    if (st.plain && d.response_format) { r.statusCode = 400; return r.end('{"error":{"message":"response_format is not supported"}}'); }
+    if (st.plain && d.response_format) { st.busy--; r.statusCode = 400; return r.end('{"error":{"message":"response_format is not supported"}}'); }
     if (st.asked.length === st.signOutAt) st.signedIn = false;
     const s = x => r.write('data: ' + JSON.stringify({ choices:[x] }) + '\n\n');
     for (const w of 'Comparing the faces in each photo. Photo 1 has open eyes and good focus.'.split(' ')) { s({ delta:{ reasoning_content:w + ' ' } }); await sleep(st.slow || 1); }
     let photos = pics.map((_, i) => ({ number:i + 1, reason:['Eyes open, sharp and well framed', 'Eyes closed, and <b>sharper</b> photos exist', 'Soft focus on the face'][i % 3], keep:i === 0 }));
     if (st.wrongOnce) { st.wrongOnce = false; photos = photos.slice(1); }
-    const t = (st.think ? '<think>I should answer {"photos":[]}</think>' : '') + JSON.stringify({ photos, sure:pics.length !== 5 }); s({ delta:{ content:t.slice(0, 20) } }); s({ delta:{ content:t.slice(20) }, finish_reason:'stop' }); r.end('data: [DONE]\n\n');
+    const t = (st.think ? '<think>I should answer {"photos":[]}</think>' : '') + JSON.stringify({ photos, sure:pics.length !== 5 }); s({ delta:{ content:t.slice(0, 20) } }); s({ delta:{ content:t.slice(20) }, finish_reason:'stop' }); r.end('data: [DONE]\n\n'); st.idle = Date.now(); st.busy--;
   }); };
 }
 
@@ -67,7 +68,7 @@ function fakeModel(st, origin) {
 let port = 9200, browser, bad = 0; process.setMaxListeners(30);
 async function world(name, opt, body) {
   const [web, im, ll] = [port++, port++, port++], origin = `http://immich.localhost:${web}`, checks = [];
-  const st = { signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), fav:new Set(), lost:new Set(), heic:new Set(), dups:[], wait:0, ...opt };
+  const st = { busy:0, signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), fav:new Set(), lost:new Set(), heic:new Set(), dups:[], wait:0, photoWait:0, gaps:[], ...opt };
   const a = http.createServer(fakeImmich(st)).listen(im), b = http.createServer(fakeModel(st, origin)).listen(ll);
   const conf = path.join(os.tmpdir(), `similar-${web}.caddy`);
   fs.writeFileSync(conf, `{\n\tadmin off\n\tauto_https off\n}\n${origin} {\n\timport ${ROOT}/cleaner.caddy 127.0.0.1:${im} ${ROOT}\n\treverse_proxy 127.0.0.1:${im}\n}\n`);
@@ -129,7 +130,7 @@ const TESTS = {
     ck('inline script', await page.evaluate(() => { const s = document.createElement('script'); s.textContent = 'window.hacked = 1'; document.head.append(s); return !window.hacked; }));
     ck('model address must be this computer', await page.evaluate(() => { document.getElementById('llm').value = 'http://192.168.1.5:8080'; try { llm(); return false; } catch { return true; } })); ck('nothing removed', removed().length, 0);
   }],
-  'whole flow': [{ wrongOnce:true, slow:12 }, async ({ st, page, open, find, model, until, ck, removed, shot }) => {
+  'whole flow': [{ wrongOnce:true, slow:40 }, async ({ st, page, open, find, model, until, ck, removed, shot }) => {
     await open(); await shot('1-start'); await model(); await until('S.model'); await find();
     ck('sets, without the odd one out or other people’s', await page.evaluate('S.sets.map(s => s.photos.length)'), [3, 2, 5, 14, 3]); ck('says so', /belongs to other people/.test(await page.innerText('#message')));
     await page.click('#start'); await until('S.sets[1].status === "running" && document.getElementById("thoughts").textContent.length > 40'); await shot('2-running');
@@ -193,7 +194,7 @@ const TESTS = {
     await page.reload(); await until('!document.getElementById("album").disabled'); ck('remembered', /Winter walk/.test(await page.innerText('#album')));
     await page.setViewportSize({ width:390, height:800 }); await page.click('#album'); await page.waitForTimeout(200); await shot('12-albums-phone'); ck('fits a phone', await page.evaluate('document.querySelector("#albums .body").scrollWidth <= document.querySelector("#albums .body").clientWidth'));
   }],
-  'both pick, then compare': [{ slow:6 }, async ({ st, page, open, find, model, mode, until, ck, removed, shot }) => {
+  'both pick, then compare': [{ slow:30 }, async ({ st, page, open, find, model, mode, until, ck, removed, shot }) => {
     const text = s => page.innerText(s), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .pick`);
     await open(); ck('starts with you, and no AI in sight', [await page.isChecked('input[value=me]'), await page.isVisible('#modelRow')], [true, false]); await find(); ck('no AI buttons', [await page.isVisible('#start'), await page.locator('#sets .primary').count()], [false, 0]);
     await model('both'); await until('S.model'); await page.click('#start'); await until('S.running'); ck('its thinking is hidden', await page.isVisible('#thoughts'), false);
@@ -233,6 +234,19 @@ const TESTS = {
     await open(); await model(); await until('S.model'); await find(); st.heic.add(uid(2));
     ck('1024', (await size('1024'))[0], [1024, 768]); ck('1440 never enlarges the preview', (await size('1440'))[0], [1280, 960]); ck('no message about size', await page.locator('.toast').count(), 0);
     ck('original, up to what the model reads; preview where there is none', await size('original'), [[2069, 1551], [1280, 960], [2069, 1551]]); ck('says so', /1 photo went at preview size/.test(await page.innerText('#toasts')));
+  }],
+  'the AI is kept busy': [{ slow:110, photoWait:200 }, async ({ st, page, open, find, model, until, ck }) => {
+    await open(); await model(); await until('S.model'); await find(); st.calls.length = 0; await page.click('#start'); await until('S.running'); await until('!S.running', 30000);
+    if (process.env.TIMES) console.log('waits between requests, ms:', st.gaps.join(' '));
+    ck('the next photos are ready when it is', st.gaps.every(g => g < 200)); ck('one request at a time', st.most, 1); ck('all sets', await page.evaluate('S.sets.every(aiPicked)'));
+    const loads = st.calls.filter(c => c.size === 'preview').map(c => c.p); ck('no photo is loaded twice', loads.length, new Set(loads).size);
+  }],
+  'two sets at once': [{ slow:150 }, async ({ st, page, open, find, model, until, ck, shot }) => {
+    await open(); await model(); await until('S.model'); await page.click('#openOptions'); await page.selectOption('#atOnce', '2'); await page.click('#saveOptions'); await find();
+    await page.click('#start'); await until('S.sets.filter(s => s.busy).length === 2 && document.getElementById("thoughts").textContent.length > 20'); ck('says which', /sets 1, 2\. Showing set 1/.test(await page.innerText('#liveTitle'))); ck('thoughts aren’t mixed', (await page.innerText('#thoughts')).match(/Comparing/g).length, 1); st.slow = 20;
+    await until('!S.running'); ck('two, never more', st.most, 2); ck('all sets, once each', [await page.evaluate('S.sets.every(aiPicked)'), st.asked.length], [true, 7]); ck('each got its own answer', await page.evaluate('S.sets.map(s => Object.keys(s.ai).length)'), [3, 2, 5, 14, 3]);
+    await page.click('#openOptions'); await page.click('#forget'); await page.click('#closeOptions'); [1, 4, 6].forEach(n => st.bad.add(uid(n))); await page.click('#start'); await until('S.running'); await until('!S.running'); ck('failures stop it here too', [/three failed/.test(await page.innerText('#alertText')), await page.evaluate('S.sets.some(s => s.busy)')], [true, false]);
+    st.bad.clear(); await page.click('#start'); await until('S.sets.filter(s => s.busy).length === 2'); await page.click('#start'); await until('!S.running', 3000); ck('pause stops both', await page.evaluate('S.sets.some(s => s.busy)'), false);
   }],
   'failing photos': [{}, async ({ st, page, open, find, model, until, ck }) => {
     await open(); await model(); await until('S.model'); await find(); [1, 4, 6].forEach(n => st.bad.add(uid(n)));

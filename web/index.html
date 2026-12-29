@@ -91,6 +91,7 @@
       <div class="field"><label for="model">Model</label><select id="model" disabled><option value="">Connect first</option></select></div>
       <div class="field"><label for="effort">Thinking</label><select id="effort"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select></div>
       <div class="field"><label for="detail">Photo size sent</label><select id="detail"><option value="1024">1024 px, fastest</option><option value="1440" selected>1440 px, balanced</option><option value="original">Original, slowest</option></select><small>Original sends up to 3 megapixels, as much as most models read. HEIC and raw photos need full-size images turned on in Immich, or they go at preview size.</small></div>
+      <div class="field"><label for="atOnce">Sets at the same time</label><select id="atOnce"><option>1</option><option>2</option><option>3</option><option>4</option></select><small>More than 1 is only faster if your server runs requests side by side. In Basalt that is max-running.</small></div>
       <div class="field"><label for="maxKeep">Most to keep per set</label><input id="maxKeep" type="number" min="0" value="0"><small>For the AI. 0 lets it decide</small></div>
     </div>
     <div class="field"><label for="criteria">What the AI should look for</label><textarea id="criteria" rows="9"></textarea></div>
