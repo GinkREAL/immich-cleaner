@@ -62,7 +62,7 @@ class PhotoSet {
     this.photos = photos; this.key = photos.map(p => p.id.slice(0, 13)).sort().join(' ');
     this.forget(); this.final = null;             // final: the picks that were carried out, once it is trashed
   }
-  forget() { Object.assign(this, { me:null, was:null, ai:null, hand:false, sure:true, busy:false, error:'', aiError:'' }); }   // hand: AI mode, but picked by you because the AI had not
+  forget() { Object.assign(this, { me:null, was:null, ai:null, hand:false, sure:true, doubt:'', busy:false, error:'', aiError:'' }); }   // hand: AI mode, but picked by you because the AI had not
   get marks() { return this.final || (S.mode === 'ai' ? this.ai : this.me) || {}; }
   get status() {
     if (this.final) return 'trashed';
@@ -160,7 +160,7 @@ const store = {
 };
 function saveChoices() {
   const what = 'album-' + S.album.id, all = store.read(what);      // sets from other grouping options stay, for when you change back
-  for (const s of S.sets) if (!s.final && (s.me || s.ai)) all[s.key] = { me:s.me, ai:s.ai, sure:s.sure, hand:s.hand }; else delete all[s.key];
+  for (const s of S.sets) if (!s.final && (s.me || s.ai)) all[s.key] = { me:s.me, ai:s.ai, sure:s.sure, doubt:s.doubt, hand:s.hand }; else delete all[s.key];
   const ok = store.write(what, all);
   if (!ok && !S.full) toast('This browser’s storage is full, so your picks are not being saved. They are lost when you close this page.', { bad:true });
   S.full = !ok;
@@ -338,7 +338,7 @@ async function find() {
       const photos = g.map(a => ({ id:a.id, hash:a.thumbhash, file:a.originalFileName, bytes:a.exifInfo?.fileSizeInByte || 0, fav:!!a.isFavorite, edited:!!a.isEdited, pixels:a.width * a.height || 0, dims:a.width && a.height ? `${a.width} × ${a.height}` : '', when:Date.parse(a.localDateTime) || 0 }));
       const set = new PhotoSet(photos); let old = saved[set.key]; const whole = m => m && photos.every(p => m[p.id]) ? m : null;
       if (old?.marks) old = Object.values(old.marks).some(m => m.why) ? { ai:old.marks, sure:old.sure } : { me:old.marks };      // saved before picks were kept apart
-      if (old) { set.me = whole(old.me); set.ai = whole(old.ai) && keepFavorites(photos, old.ai); set.sure = old.sure !== false; set.hand = !!old.hand; }
+      if (old) { set.me = whole(old.me); set.ai = whole(old.ai) && keepFavorites(photos, old.ai); set.sure = old.sure !== false; set.doubt = old.doubt || ''; set.hand = !!old.hand; }
       S.sets.push(set);
     }
     const n = S.sets.reduce((t, s) => t + s.photos.length, 0), back = S.sets.filter(s => s.status === 'done').length;
@@ -408,16 +408,16 @@ async function prepare(photos) {
   }));
   return urls;
 }
-const SCHEMA = { type:'object', additionalProperties:false, required:['photos', 'sure'], properties:{
+const SCHEMA = { type:'object', additionalProperties:false, required:['photos', 'doubt', 'sure'], properties:{
   photos:{ type:'array', items:{ type:'object', additionalProperties:false, required:['number', 'reason', 'keep'],
-    properties:{ number:{ type:'integer' }, reason:{ type:'string' }, keep:{ type:'boolean' } } } }, sure:{ type:'boolean' } } };
+    properties:{ number:{ type:'integer' }, reason:{ type:'string' }, keep:{ type:'boolean' } } } }, doubt:{ type:'string' }, sure:{ type:'boolean' } } };
 
-function check(text, count, max) {
+function check(text, numbers, max) {
   let d;
   text = text.slice(text.lastIndexOf('</think>') + 1);      // some models put their thinking, braces and all, in the answer
   try { d = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1)); } catch { throw new Error('the answer was not valid JSON'); }
   const list = Array.isArray(d.photos) ? d.photos : [], seen = new Set(list.map(p => p?.number));
-  if (list.length !== count || seen.size !== count || [...seen].some(n => !Number.isInteger(n) || n < 1 || n > count)) throw new Error(`the answer must list photos 1 to ${count} exactly once each`);
+  if (list.length !== numbers.length || numbers.some(n => !seen.has(n))) throw new Error(`the answer must list photo ${numbers.join(', ')} exactly once each`);
   if (list.some(p => typeof p.keep !== 'boolean' || !String(p.reason || '').trim())) throw new Error('every photo needs keep and a reason');
   const kept = list.filter(p => p.keep).length;
   if (!kept) throw new Error('at least one photo must be kept');
@@ -453,22 +453,22 @@ function drawLive() {
   const now = S.sets.filter(s => s.busy), names = now.map(s => S.sets.indexOf(s) + 1);
   $('live').textContent = now.length > 1 ? `The AI is looking at sets ${names.join(', ')}` : now.length ? `The AI is looking at set ${names[0]}` : '';
 }
-async function decide(photos, max, signal, after) {
-  // Numbers only: IDs get miscopied, and file names bias the answer.
+async function decide(photos, numbers, max, signal, after) {
+  // Numbers only, the ones you see on the cards: IDs get miscopied, and file names bias the answer.
   const content = [{ type:'text', text:`These ${photos.length} photos were grouped automatically because they look alike or were taken moments apart. Decide for each one: keep or reject. If a photo shows a different subject or scene from the others, it was grouped by mistake: keep it.
 
 ${$('criteria').value.trim()}
 
 ${max ? `Keep at most ${max}. ` : ''}Always keep at least one. Look at every photo and compare them with each other.
 
-Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"sure":true}. For each photo give its number, a reason of one short sentence about what is visible in that photo, and keep as true or false. If they are truly alike and you can't tell which is best, set sure to false.` }];
+Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"doubt":"","sure":true}. For each photo give its number, a reason of one short sentence about what is visible in that photo, and keep as true or false. If they are truly alike and you can't tell which is best, set sure to false and say why in doubt, in one short sentence that names the photos by number. Otherwise leave doubt empty.` }];
   const urls = await prepare(photos); signal.throwIfAborted();
-  urls.forEach((url, i) => content.push({ type:'text', text:`Photo ${i + 1}:` }, { type:'image_url', image_url:{ url } }));
+  urls.forEach((url, i) => content.push({ type:'text', text:`Photo ${numbers[i]}:` }, { type:'image_url', image_url:{ url } }));
   const soon = after(); if (soon) prepare(soon).catch(() => {});      // a photo that fails here is tried again when its turn comes
   const messages = [{ role:'user', content }];
   for (let attempt = 1; ; attempt++) {
     const text = await stream(messages, signal);
-    try { return check(text, photos.length, max); }
+    try { return check(text, numbers, max); }
     catch (e) {
       if (attempt === 2) throw new Error('No usable answer: ' + e.message);
       messages.push({ role:'assistant', content:text || '(empty)' }, { role:'user', content:`That can't be used: ${e.message}. Answer again.` });
@@ -482,18 +482,19 @@ function keepFavorites(photos, marks) {
 }
 async function judge(set, signal, after) {
   const max = Math.max(0, parseInt($('maxKeep').value, 10) || 0), marks = {};
-  let pool = set.photos, sure = true;
+  let pool = set.photos, sure = true; const doubts = [];
   for (;;) {
     const parts = partsOf(pool), next = [];
     for (const [i, part] of parts.entries()) {
-      const d = await decide(part, max && parts.length > 1 ? Math.min(max, part.length - 1) : max, signal, () => parts[i + 1] || after());
-      if (!d.sure) sure = false;
-      for (const p of d.photos) { marks[part[p.number - 1].id] = { keep:p.keep, why:String(p.reason).trim() }; if (p.keep) next.push(part[p.number - 1]); }
+      const d = await decide(part, part.map(p => set.photos.indexOf(p) + 1), max && parts.length > 1 ? Math.min(max, part.length - 1) : max, signal, () => parts[i + 1] || after());
+      if (!d.sure) { sure = false; const why = String(d.doubt || '').trim(); if (why) doubts.push(why); }
+      for (const m of d.photos) marks[set.photos[m.number - 1].id] = { keep:m.keep, why:String(m.reason).trim() };
+      next.push(...part.filter(p => marks[p.id].keep));
     }
     if (parts.length === 1 || next.length < 2 || next.length === pool.length) break;
     pool = next;                  // winners of each round meet in the next one
   }
-  return { marks:keepFavorites(set.photos, marks), sure };
+  return { marks:keepFavorites(set.photos, marks), sure, doubt:doubts.join(' ') };
 }
 
 /* ---------- the run ---------- */
@@ -513,8 +514,8 @@ async function run(only) {
       const t0 = performance.now();
       try {
         const who = sameUser(); who.catch(() => {});      // asked alongside, so the model needn't wait for it
-        const { marks, sure } = await judge(set, signal, () => { const s = upNext(); return s && partsOf(s.photos)[0]; });
-        Object.assign(set, { ai:marks, sure, hand:false }); failed = 0;
+        const { marks, sure, doubt } = await judge(set, signal, () => { const s = upNext(); return s && partsOf(s.photos)[0]; });
+        Object.assign(set, { ai:marks, sure, doubt, hand:false }); failed = 0;
         S.times.push((performance.now() - t0) / 1000 / set.photos.length / workers); saveChoices(); await who;      // last, so that a finished answer is kept even if the sign-in just ended
       } catch (e) {
         if (signal.aborted) {}
@@ -553,6 +554,7 @@ function tile(set, p, i) {
     h('div', { className:'shot' },
       h('button', { className:'open', title:'View', 'aria-label':`View ${p.file}`, 'data-focus':'view' + p.id, onclick:() => view(set, i) },
         h('img', { loading:'lazy', src:photoUrl(p), alt:'', draggable:false }), ...chips),
+      h('span', { className:'nr' }, String(i + 1)),
       p.fav && h('span', { className:'fav', title:'Favorite' }, icon('heart'))),
     !set.final && h('div', { className:'choice' }, ...[true, false].map(keep => h('button', { className:keep ? 'yes' : '', disabled:fixed, 'aria-pressed':String(m?.keep === keep), 'aria-label':`${say(keep)} ${p.file}`, 'data-focus':say(keep) + p.id, onclick:() => pick(set, p, keep) }, icon(keep ? 'check' : 'trash'), say(keep)))),
     h('div', { className:'info' },
@@ -563,7 +565,7 @@ function card(set) {
   const n = S.sets.indexOf(set) + 1, r = out(set).length, k = kept(set).length, { status } = set, free = status !== 'trashed' && status !== 'running', d = differ(set).length, picked = aiPicked(set);
   const facts = [{ waiting:S.mode === 'ai' ? 'Not picked yet' : 'You haven’t picked yet', running:'The AI is looking…', error:'', trashed:`${plural(r, 'photo')} moved to trash`, done:r ? `Keep ${k}, trash ${r}` : 'Keeping all' }[status]];
   if (S.mode === 'both' && !set.final) facts.push(set.busy ? 'The AI is looking…' : !picked ? 'No AI picks yet' : !S.compare ? 'The AI has picked' : !set.me ? '' : d ? `You differ on ${plural(d, 'photo')}` : 'You agree');
-  const flags = [problem(set), status === 'done' && !k && 'Keep at least one photo', unsure(set) && 'The AI wasn’t sure'];
+  const flags = [problem(set), status === 'done' && !k && 'Keep at least one photo', unsure(set) && 'The AI wasn’t sure' + (set.doubt ? ': ' + set.doubt : '')];
   return h('article', { className:'set ' + status, id:'set-' + n },
     h('div', { className:'head' },
       h('div', {}, h('div', { className:'medium' }, `Set ${n}`), h('div', { className:'small muted' }, facts.filter(Boolean).join(' • '), ...flags.filter(Boolean).map((f, i) => h('span', { className:'flag' }, (i || facts.some(Boolean) ? ' • ' : '') + f)))),
@@ -678,7 +680,7 @@ function keepAll(set) {
 /* ---------- viewer ---------- */
 // All photos of a set lie side by side and slide past: by wheel, swipe, arrows, or a click on the strip below.
 function view(set, i) {
-  S.view = { set, i, to:null };
+  S.view = { set, i, to:null, zoom:{ z:1, x:0, y:0 } }; clearTimeout(easing); $('viewer').classList.remove('zooming', 'easing');
   $('slides').replaceChildren(...set.photos.map(p => h('img', { alt:p.file, draggable:false, src:photoUrl(p) })));
   $('film').replaceChildren(...set.photos.map((p, n) => h('button', { 'aria-label':`Photo ${n + 1}`, onclick:() => S.wipe ? inOut(n) : go(n) }, h('img', { alt:'', draggable:false, src:photoUrl(p) }))));
   if (!$('viewer').open) $('viewer').showModal();
@@ -702,6 +704,7 @@ const middle = n => { const box = $('slides'), img = box.children[n]; return img
 function slideTo(n, behavior) { $('slides').scrollTo({ left:middle(n), behavior }); }
 function go(n) {
   const v = S.view; if (n < 0 || n >= v.set.photos.length || n === v.i) return;
+  if (v.zooming) { $('slides').children[v.i].style.transform = ''; v.i = n; drawView(); $('slides').scrollLeft = middle(n); return moveZoom(0, 0); }      // the next photo at the same spot
   v.i = v.to = n; drawView(); slideTo(n, matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth');
 }
 function step(d) {
@@ -710,7 +713,7 @@ function step(d) {
 }
 function vPick(keep) { const { set, i } = S.view; pick(set, set.photos[i], keep); drawView(); }
 $('slides').onscroll = () => {      // a swipe decides the photo; while sliding to a chosen one, that one stays chosen however long it takes
-  const v = S.view, left = $('slides').scrollLeft;
+  const v = S.view, left = $('slides').scrollLeft; if (v.zooming || $('viewer').classList.contains('zooming')) return;
   if (v.to != null) { if (Math.abs(middle(v.to) - left) < 2) v.to = null; return; }
   const far = v.set.photos.map((_, n) => Math.abs(middle(n) - left)), n = far.indexOf(Math.min(...far));
   if (n !== v.i) { v.i = n; drawView(); }
@@ -721,7 +724,7 @@ $('slides').onpointerdown = $('slides').ontouchstart = () => { S.view.to = null;
 // Comparing: the photos lie on top of each other, each shows between two sliders. Zooming and moving goes for all of them.
 const MOST_SHOWN = 4;             // to begin with; the strip adds and removes
 function setWipe(on) {
-  const v = S.view; S.wipe = on && v.set.photos.length > 1; if (S.me) saveOptions();
+  const v = S.view; endZoom(); S.wipe = on && v.set.photos.length > 1; if (S.me) saveOptions();
   $('viewer').classList.toggle('wiping', S.wipe); $('vWipe').setAttribute('aria-pressed', String(S.wipe)); $('vWipe').hidden = v.set.photos.length < 2;
   if (S.wipe) startWipe(); else { v.shown = null; $('wipe').replaceChildren(); drawView(); slideTo(v.i, 'instant'); }
 }
@@ -777,28 +780,53 @@ function drawTags() {
   const { set, i } = S.view;
   for (const t of $('wipe').querySelectorAll('.tag')) { const n = +t.dataset.n, m = set.marks[set.photos[n].id]; t.className = 'tag' + (m ? (m.keep ? ' keep' : ' trash') : '') + (n === i ? ' now' : ''); }
 }
+/* ---------- zoom: one state for both views. Side by side it is a mode, because the wheel turns pages there otherwise ---------- */
+const zoomed = () => {             // what is zoomed, and where it lies unzoomed
+  if (S.wipe) { const box = $('wipe'), r = box.getBoundingClientRect(); return { left:r.left, top:r.top, w:box.clientWidth, t:box.clientHeight, imgs:[...box.querySelectorAll('img')], which:S.view.shown }; }
+  const box = $('slides'), img = box.children[S.view.i], r = box.getBoundingClientRect(); return { left:r.left + img.offsetLeft - box.offsetLeft - box.scrollLeft, top:r.top, w:img.offsetWidth, t:img.offsetHeight, imgs:[img], which:[S.view.i] };
+};
 function moveZoom(dx, dy) {
-  const { zoom } = S.view, box = $('wipe'), hold = (v, size) => Math.min(0, Math.max(size * (1 - zoom.z), v));
-  zoom.x = hold(zoom.x + dx, box.clientWidth); zoom.y = hold(zoom.y + dy, box.clientHeight);
-  for (const img of box.querySelectorAll('img')) img.style.transform = `translate(${zoom.x}px,${zoom.y}px) scale(${zoom.z})`;
-  box.style.cursor = zoom.z > 1 ? 'grab' : '';
+  const { zoom, set, zooming } = S.view, { w, t, imgs, which } = zoomed(), hold = (v, size) => Math.min(0, Math.max(size * (1 - zoom.z), v));
+  zoom.x = hold(zoom.x + dx, w); zoom.y = hold(zoom.y + dy, t);
+  imgs.forEach((img, k) => {
+    img.style.transform = zoom.z > 1 ? `translate(${zoom.x}px,${zoom.y}px) scale(${zoom.z})` : '';
+    const p = set.photos[which[k]]; if (zoom.z > 1.5 && img.dataset.full !== p.id) { img.dataset.full = p.id; const big = new Image(); big.onload = () => { img.src = big.src; }; big.src = photoUrl(p, 'fullsize'); }      // sharper, where Immich has more to give
+  });
+  $('vZoom').textContent = zoom.z > 1 ? `${zoom.z.toFixed(1)}×` : 'Zoom'; $('vZoom').setAttribute('aria-pressed', String(!!zooming || zoom.z > 1));
 }
-function zoomWipe(e) {             // towards the pointer
-  const { zoom } = S.view, at = $('wipe').getBoundingClientRect(), x = e.clientX - at.left, y = e.clientY - at.top, was = zoom.z;
+function wheelZoom(e) {            // towards the pointer
+  const { zoom } = S.view, { left, top } = zoomed(), x = e.clientX - left, y = e.clientY - top, was = zoom.z;
   zoom.z = Math.min(8, Math.max(1, was * Math.exp(-(e.deltaMode ? e.deltaY * 40 : e.deltaY) * .002)));
   moveZoom((x - zoom.x) * (1 - zoom.z / was), (y - zoom.y) * (1 - zoom.z / was));
 }
-$('wipe').onpointerdown = e => {   // drag to move around, click to choose the photo under the pointer
-  const layer = e.target.closest('.layer'); if (!layer) return;
-  let x = e.clientX, y = e.clientY, moved = 0; $('wipe').setPointerCapture(e.pointerId);
-  $('wipe').onpointermove = m => { moved += Math.abs(m.clientX - x) + Math.abs(m.clientY - y); if (moved > 4) moveZoom(m.clientX - x, m.clientY - y); x = m.clientX; y = m.clientY; };
-  $('wipe').onpointerup = $('wipe').onpointercancel = () => { $('wipe').onpointermove = $('wipe').onpointerup = null; if (moved <= 4) choose(+layer.dataset.n); };
+let easing = 0;
+function resetZoom(then) {         // glides back out
+  clearTimeout(easing); $('viewer').classList.add('easing'); S.view.zoom.z = 1; moveZoom(0, 0);
+  easing = setTimeout(() => { $('viewer').classList.remove('easing'); then?.(); }, 260);
+}
+function endZoom() { clearTimeout(easing); S.view.zooming = false; $('viewer').classList.remove('zooming', 'easing'); for (const img of $('slides').children) img.style.transform = ''; S.view.zoom = { z:1, x:0, y:0 }; $('slides').scrollLeft = middle(S.view.i); moveZoom(0, 0); }
+function toggleZoom() {
+  const v = S.view;
+  if (S.wipe) return resetZoom();                                        // there the wheel always zooms
+  if (v.zooming) { v.zooming = false; return resetZoom(endZoom); }
+  endZoom(); v.zooming = true; $('viewer').classList.add('zooming');
+  const settle = () => { if (v.zooming && S.view === v) { slideTo(v.i, 'instant'); moveZoom(0, 0); } }; settle(); requestAnimationFrame(settle);      // it may have been sliding still
+}
+const dragPhoto = box => e => {    // drag to move around; in the comparison, a click chooses the photo under the pointer
+  const layer = e.target.closest('.layer'); if (e.button || (S.wipe ? !layer : !S.view.zooming)) return;
+  let x = e.clientX, y = e.clientY, moved = 0; box.setPointerCapture(e.pointerId);
+  box.onpointermove = m => { moved += Math.abs(m.clientX - x) + Math.abs(m.clientY - y); if (moved > 4) { box.classList.add('dragging'); moveZoom(m.clientX - x, m.clientY - y); } x = m.clientX; y = m.clientY; };
+  box.onpointerup = box.onpointercancel = () => { box.onpointermove = box.onpointerup = null; box.classList.remove('dragging'); if (moved <= 4 && layer) choose(+layer.dataset.n); };
 };
-$('wipe').ondblclick = () => { S.view.zoom.z = 1; moveZoom(0, 0); };
+for (const box of [$('wipe'), $('slides')]) {
+  box.addEventListener('pointerdown', dragPhoto(box));
+  box.addEventListener('mousedown', e => { if (e.button === 1) { e.preventDefault(); toggleZoom(); } });      // the wheel; without preventDefault the browser starts its own scrolling
+}
+$('wipe').ondblclick = () => resetZoom();
 
 let turned = 0, last = 0;
 $('viewer').addEventListener('wheel', e => {
-  if (S.wipe) { e.preventDefault(); return zoomWipe(e); }
+  if (S.wipe || S.view.zooming) { e.preventDefault(); return wheelZoom(e); }
   if (e.ctrlKey) return;
   if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { S.view.to = null; return; }      // zooming and sideways scrolling work by themselves
   e.preventDefault();
@@ -806,11 +834,11 @@ $('viewer').addEventListener('wheel', e => {
   turned += e.deltaMode ? e.deltaY * 40 : e.deltaY; if (Math.abs(turned) >= 60) { step(Math.sign(turned)); turned = 0; }
 }, { passive:false });
 $('viewer').addEventListener('close', () => { const { set, i } = S.view; shown(set)?.querySelector(`[data-focus="view${set.photos[i].id}"]`)?.focus(); });
-addEventListener('resize', () => { if ($('viewer').open) { slideTo(S.view.i, 'instant'); fitWipe(); } });
+addEventListener('resize', () => { if ($('viewer').open) { slideTo(S.view.i, 'instant'); fitWipe(); if (S.view.zooming) moveZoom(0, 0); } });
 $('viewer').addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.target.classList.contains('bar-v') && e.key.startsWith('Arrow')) return;      // moves the slider
-  if (e.key.toLowerCase() === 'c') setWipe(!S.wipe); else if (e.key === 'ArrowRight') step(1); else if (e.key === 'ArrowLeft') step(-1); else if (e.key.toLowerCase() === 'k') vPick(true); else if (e.key.toLowerCase() === 'x') vPick(false); else return;
+  if (e.key === 'Escape' && S.view.zooming) toggleZoom(); else if (e.key.toLowerCase() === 'z') toggleZoom(); else if (e.key.toLowerCase() === 'c') setWipe(!S.wipe); else if (e.key === 'ArrowRight') step(1); else if (e.key === 'ArrowLeft') step(-1); else if (e.key.toLowerCase() === 'k') vPick(true); else if (e.key.toLowerCase() === 'x') vPick(false); else return;
   e.preventDefault();
 });
 
@@ -863,7 +891,7 @@ async function restore(batch) {
   S.trashing = false; if (S.album) saveChoices(); refresh();
 }
 function exportResults() {
-  const sets = S.sets.filter(s => s.status === 'done' || s.status === 'trashed').map(s => ({ set:S.sets.indexOf(s) + 1, status:s.status, sure:s.sure, photos:s.photos.map(p => ({ id:p.id, file:p.file, keep:s.marks[p.id].keep, you:s.me?.[p.id].keep, ai:blind() ? undefined : aiSays(s, p)?.keep, aiReason:blind() ? undefined : aiSays(s, p)?.why })) }));
+  const sets = S.sets.filter(s => s.status === 'done' || s.status === 'trashed').map(s => ({ set:S.sets.indexOf(s) + 1, status:s.status, sure:s.sure, doubt:blind() ? undefined : s.doubt, photos:s.photos.map(p => ({ id:p.id, file:p.file, keep:s.marks[p.id].keep, you:s.me?.[p.id].keep, ai:blind() ? undefined : aiSays(s, p)?.keep, aiReason:blind() ? undefined : aiSays(s, p)?.why })) }));
   const url = URL.createObjectURL(new Blob([JSON.stringify({ album:S.album.name, sets }, null, 2)], { type:'application/json' }));
   h('a', { href:url, download:'similar-photos-results.json' }).click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
@@ -887,6 +915,6 @@ $('forget').onclick = async () => {
   if (S.finding || S.running || S.trashing) return toast(S.running ? 'Pause the AI first' : 'Wait a moment, then try again', { bad:true });
   store.forget(); S.sets.forEach(s => { if (!s.final) s.forget(); }); S.compare = false; S.filter = 'all'; drawAll(); toast('Picks forgotten');
 };
-$('vPrev').onclick = () => step(-1); $('vNext').onclick = () => step(1); $('vWipe').onclick = () => setWipe(!S.wipe); $('vKeep').onclick = () => vPick(true); $('vTrash').onclick = () => vPick(false); $('vClose').onclick = () => $('viewer').close();
+$('vPrev').onclick = () => step(-1); $('vNext').onclick = () => step(1); $('vZoom').onclick = toggleZoom; $('vWipe').onclick = () => setWipe(!S.wipe); $('vKeep').onclick = () => vPick(true); $('vTrash').onclick = () => vPick(false); $('vClose').onclick = () => $('viewer').close();
 addEventListener('beforeunload', e => { if (!S.leaving && (S.running || S.trashing)) e.preventDefault(); });
 boot();
