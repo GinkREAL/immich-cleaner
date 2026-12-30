@@ -840,6 +840,17 @@ $('viewer').addEventListener('wheel', e => {
   if (e.timeStamp - last > 200) turned = 0; last = e.timeStamp;
   turned += e.deltaMode ? e.deltaY * 40 : e.deltaY; if (Math.abs(turned) >= 60) { step(Math.sign(turned)); turned = 0; }
 }, { passive:false });
+// A click beside the photo closes the viewer, one on a neighbour goes there. An img is wider than its photo, so look at where that really is.
+function under(e) {
+  if ($('viewer').classList.contains('zooming')) return null;
+  if (e.target === $('slides') || e.target === $('stage')) return 'beside';
+  const n = [...$('slides').children].indexOf(e.target); if (n < 0) return null;
+  const r = e.target.getBoundingClientRect(), { naturalWidth:w, naturalHeight:t } = e.target, k = Math.min(r.width / w, r.height / t);
+  return Math.abs(e.clientX - r.x - r.width / 2) > w * k / 2 || Math.abs(e.clientY - r.y - r.height / 2) > t * k / 2 ? 'beside' : n;
+}
+let pressed = null;                // both halves of the click count, so that letting go of a slider out there doesn't close anything
+$('viewer').addEventListener('pointerdown', e => { pressed = under(e); });
+$('viewer').addEventListener('click', e => { const at = under(e); if (at === null || at !== pressed) return; if (at === 'beside') $('viewer').close(); else go(at); });
 $('viewer').addEventListener('close', () => { const { set, i } = S.view; shown(set)?.querySelector(`[data-focus="view${set.photos[i].id}"]`)?.focus(); });
 addEventListener('resize', () => { if ($('viewer').open) { slideTo(S.view.i, 'instant'); fitWipe(); if (S.view.zooming) moveZoom(0, 0); } });
 $('viewer').addEventListener('keydown', e => {
