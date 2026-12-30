@@ -105,6 +105,12 @@ dialog header { display:flex; align-items:center; justify-content:space-between;
 .tabs { display:flex; gap:4px; padding:12px 20px 0; border-bottom:1px solid var(--line); } .tabs button { border-radius:8px 8px 0 0; border-bottom:2px solid transparent; } .tabs button:hover { background:var(--hover); } .tabs [aria-pressed=true] { color:var(--primary); border-color:var(--primary); }
 #albums .dates { padding-top:20px; gap:16px; } .dates .chips { margin:0; } #useDates { justify-self:start; padding:10px 24px; border-radius:12px; }
 
+/* model evaluation: the same page without the workflow */
+.evaluating #modes,.evaluating #run,.evaluating #filters,.evaluating #sets,.evaluating #empty,.evaluating #reset,.evaluating #export { display:none !important; } .evaluating #modelRow[hidden] { display:flex !important; }
+#evaluation .card { padding:16px 24px; } #evaluation .run { position:static; } #evaluation p { margin:10px 0 0; } #evaluation select { width:auto; } #evaluation h2 { margin:0; } #evalSets h2 { margin:24px 0 12px; } #evaluation a,#options p a { color:var(--primary); }
+#evalResults table { width:100%; border-collapse:collapse; font-size:14px; margin-top:12px; } #evalResults th,#evalResults td { text-align:start; vertical-align:top; padding:10px 12px 10px 0; border-top:1px solid var(--line); font-weight:400; } #evalResults thead th { border:0; color:var(--muted); font-size:13px; } #evalResults tbody th { font-weight:500; overflow-wrap:anywhere; } #evalResults small { display:block; color:var(--muted); font-weight:400; }
+.evalStrip { display:flex; gap:8px; overflow-x:auto; margin-top:10px; } .evalStrip > div { flex:0 0 132px; font-size:13px; } .evalStrip img { width:132px; height:99px; object-fit:cover; border-radius:8px; display:block; margin-bottom:4px; } .evalStrip span { display:block; } .evalStrip .yes { color:var(--good); } .evalStrip .no { color:var(--danger); }
+
 /* viewer */
 #viewer { width:100vw; height:100dvh; max-width:none; max-height:none; border:0; border-radius:0; background:#000 !important; color:#fff; overflow:hidden; user-select:none; -webkit-user-select:none; } #viewer[open] { display:grid; grid-template:64px minmax(0,1fr) auto auto / minmax(0,1fr); }
 #viewer .top { display:flex; align-items:center; gap:12px; padding:0 16px; } #viewer button:not(:disabled):hover,#viewer .button:hover { background:rgb(255 255 255 / .15); } #viewer .top button[aria-pressed=true] { color:#000; background:rgb(252 165 165); } #viewer #vKeep[aria-pressed=true] { background:rgb(74 222 128); }
@@ -125,4 +131,5 @@ dialog header { display:flex; align-items:center; justify-content:space-between;
 
 @media (max-width:850px) { .shell { grid-template-columns:minmax(0,1fr); } .sidebar { display:none; } }
 @media (max-width:640px) { .navbar { height:62px; } .shell { height:calc(100dvh - 62px); } .two { grid-template-columns:1fr; } .run { position:static; } .modes { grid-template-columns:1fr; } .setup .primary { width:100%; } .slides img { flex-basis:94%; width:94%; } .slides::before,.slides::after { flex-basis:3%; } #viewer .side { display:none; } #vWipe span,#vZoom,.title .ghost span { display:none; } #viewer .top { gap:4px; padding:0 8px; } #viewer .top button { padding:8px 10px; } .covers { grid-template-columns:1fr 1fr; } }
+@media (max-width:900px) { #evalResults thead { display:none; } #evalResults tr { display:block; border-top:1px solid var(--line); padding:10px 0; } #evalResults tbody th,#evalResults td { display:block; border:0; padding:2px 0; } #evalResults td::before { content:attr(data-l) ": "; color:var(--muted); } }
 @media (prefers-reduced-motion:reduce) { * { transition:none !important; } }

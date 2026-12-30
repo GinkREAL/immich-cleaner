@@ -264,11 +264,11 @@ async function boot() {
     for (const k of OPTIONS) if (old[k] != null) { const was = $(k).value; $(k).value = old[k]; if ($(k).selectedIndex === -1) $(k).value = was; }
     S.last = { connected:!!old.connected, model:old.model || '' };
     S.mode = old.mode || (old.connected ? 'ai' : 'me');      // whoever used the AI before there was a choice keeps it
-    S.wipe = !!old.wipe; drawMode(); drawModel(false); if (S.last.connected && S.mode !== 'me') connect(true);   // only then: a first visit should not set off a permission question
+    S.wipe = !!old.wipe; drawMode(); drawModel(false); if (S.last.connected && (S.mode !== 'me' || evaluating)) connect(true);   // only then: a first visit should not set off a permission question
     S.albums = (await getJson('/api/albums')).sort((a, b) => newest(b) - newest(a) || a.albumName.localeCompare(b.albumName));
     if (isDay(old.range?.from) && isDay(old.range?.to)) S.range = old.range;
     if (S.albums.some(a => a.id === old.album) || (old.album === DATES && S.range)) S.pick = old.album;
-    drawPicked(); $('album').disabled = false; $('find').disabled = !S.pick;
+    drawPicked(); $('album').disabled = false; $('find').disabled = !S.pick; if (evaluating) { drawEvaluation(); drawResults(); }
     if ((await getJson('/api/server/features')).trash !== true) warn('The trash is turned off in Immich, so this tool can’t remove photos. You can still look for similar ones.');
   } catch (e) {
     if (e instanceof SignedOut && !S.me) return location.replace(SIGN_IN);      // nothing has been shown yet; Immich's login leads back here
@@ -648,6 +648,7 @@ function drawFilters() {
 }
 function drawAll() { drawFilters(); drawList(); drawStatus(); }
 function drawStatus() {
+  drawEvaluation(); if (evaluating) return;      // evaluate.js
   const all = S.sets, skips = all.filter(skipped).length, toDo = all.length - (S.mode === 'ai' ? skips : 0), N = plural(all.length, 'set'), done = all.filter(s => s.status === 'done' || s.status === 'trashed'), todo = all.filter(aiMissing), go = all.filter(ready), pct = toDo ? Math.round(done.length / toDo * 100) : 0;
   $('title').textContent = 'Similar photos' + (all.length ? ` (${all.length.toLocaleString()})` : '');
   $('run').hidden = !all.length && !S.undo.length; $('actions').hidden = $('bar').hidden = !all.length; $('sets').inert = S.finding || S.trashing; $('modes').disabled = S.finding || S.running || S.trashing;

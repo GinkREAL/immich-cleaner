@@ -36,6 +36,10 @@ The server has to allow requests from your Immich address. This setting is usual
 
 Your browser may ask whether the page can reach your local network. That is this connection.
 
+### Compare models
+
+**Options → Evaluate it on your own photos** opens a separate page, `#evaluate`. It asks the connected model about up to 50 of your sets, three times each: once, once more, and with the photos in reverse. It shows how often the picks match yours, how often they change, and whether the model just prefers the first photo. Each run adds a line, so you can compare models and settings. It saves no picks and trashes nothing.
+
 ### HEIC originals in Basalt
 
 With **Photo size sent** on Original, HEIC photos go to the model's server untouched, because browsers can't open them. Basalt needs an add-on for that. In the Basalt folder, in PowerShell:

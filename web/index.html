@@ -7,6 +7,7 @@
 <link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="app.css">
 <script src="app.js" defer></script>
+<script src="evaluate.js" defer></script>
 </head>
 <body hidden>
 <nav class="navbar">
@@ -63,6 +64,19 @@
         </section>
 
         <div class="chips" id="filters" hidden></div>
+        <div id="evaluation" hidden>
+          <section class="card run">
+            <div class="row spread"><div class="row"><label for="evalCount" class="small medium">Sets to test</label><select id="evalCount"><option>10</option><option selected>20</option><option>50</option></select></div><button class="primary" id="evalStart" disabled>Test this model</button></div>
+            <p class="small muted" id="evalState" role="status"></p><p class="small muted" id="evalSay"></p>
+          </section>
+          <section class="card" id="evalResults" hidden>
+            <div class="row spread"><h2>Results</h2><button class="ghost" id="evalClear">Clear results</button></div>
+            <table><thead><tr><th>Model</th><th>Agrees with you</th><th>Trashes one you kept</th><th>Changed when asked again</th><th>Changed when reversed</th><th>Kept when first / last</th><th>Per answer</th></tr></thead><tbody id="evalRows"></tbody></table>
+            <p class="small muted">Every set is asked once, once more, and once with its photos in reverse. If reversing changes clearly more sets than asking again, the model goes by the order. The same photos are shown first and last, so those two numbers should be about equal. Small differences can be chance.</p>
+          </section>
+          <div id="evalSets"></div>
+          <p><a href="./">Back to similar photos</a></p>
+        </div>
         <div id="sets"></div>
         <p class="empty" id="empty" hidden></p>
       </div>
@@ -92,6 +106,7 @@
       <div class="field"><label for="alike">How alike they must look</label><select id="alike"><option value="0.07">Very alike</option><option value="0.12" selected>Alike</option><option value="0.18">Loosely alike</option></select></div>
     </div>
     <h3>Model</h3>
+    <p class="small muted">Not sure which model to use? <a href="#evaluate" target="_blank" rel="noopener">Evaluate it on your own photos</a></p>
     <div class="field"><label for="llm">Address on this computer</label><input id="llm" spellcheck="false" autocomplete="off"><small id="llmHelp">Any OpenAI-compatible server with a vision model. Photos are sent there and nowhere else.</small></div>
     <div class="two">
       <div class="field"><label for="model">Model</label><select id="model" disabled><option value="">Connect first</option></select></div>
