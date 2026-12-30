@@ -408,9 +408,9 @@ async function prepare(photos) {
   }));
   return urls;
 }
-const SCHEMA = { type:'object', additionalProperties:false, required:['photos', 'doubt', 'sure'], properties:{
+const SCHEMA = { type:'object', additionalProperties:false, required:['photos', 'doubt'], properties:{
   photos:{ type:'array', items:{ type:'object', additionalProperties:false, required:['number', 'reason', 'keep'],
-    properties:{ number:{ type:'integer' }, reason:{ type:'string' }, keep:{ type:'boolean' } } } }, doubt:{ type:'string' }, sure:{ type:'boolean' } } };
+    properties:{ number:{ type:'integer' }, reason:{ type:'string' }, keep:{ type:'boolean' } } } }, doubt:{ type:'string' } } };      // no separate yes or no for being sure: it could contradict the reason
 
 function check(text, numbers, max) {
   let d;
@@ -461,7 +461,7 @@ ${$('criteria').value.trim()}
 
 ${max ? `Keep at most ${max}. ` : ''}Always keep at least one. Look at every photo and compare them with each other.
 
-Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"doubt":"","sure":true}. For each photo give its number, a reason of one short sentence about what is visible in that photo, and keep as true or false. If they are truly alike and you can't tell which is best, set sure to false and say why in doubt, in one short sentence that names the photos by number. Otherwise leave doubt empty.` }];
+Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"doubt":""}. For each photo give its number, a reason of one short sentence about what is visible in that photo, and keep as true or false. If they are truly alike and you can't tell which is best, say why in doubt, in one short sentence that names the photos by number. If you are sure, leave doubt empty.` }];
   const urls = await prepare(photos); signal.throwIfAborted();
   urls.forEach((url, i) => content.push({ type:'text', text:`Photo ${numbers[i]}:` }, { type:'image_url', image_url:{ url } }));
   const soon = after(); if (soon) prepare(soon).catch(() => {});      // a photo that fails here is tried again when its turn comes
@@ -487,7 +487,7 @@ async function judge(set, signal, after) {
     const parts = partsOf(pool), next = [];
     for (const [i, part] of parts.entries()) {
       const d = await decide(part, part.map(p => set.photos.indexOf(p) + 1), max && parts.length > 1 ? Math.min(max, part.length - 1) : max, signal, () => parts[i + 1] || after());
-      if (!d.sure) { sure = false; const why = String(d.doubt || '').trim(); if (why) doubts.push(why); }
+      const why = String(d.doubt || '').trim(); if (why && !/^(none|no|no doubts?|n\/a|null|sure|-)\.?$/i.test(why)) { sure = false; doubts.push(why); }
       for (const m of d.photos) marks[set.photos[m.number - 1].id] = { keep:m.keep, why:String(m.reason).trim() };
       next.push(...part.filter(p => marks[p.id].keep));
     }
@@ -565,7 +565,7 @@ function card(set) {
   const n = S.sets.indexOf(set) + 1, r = out(set).length, k = kept(set).length, { status } = set, free = status !== 'trashed' && status !== 'running', d = differ(set).length, picked = aiPicked(set);
   const facts = [{ waiting:S.mode === 'ai' ? 'Not picked yet' : 'You haven’t picked yet', running:'The AI is looking…', error:'', trashed:`${plural(r, 'photo')} moved to trash`, done:r ? `Keep ${k}, trash ${r}` : 'Keeping all' }[status]];
   if (S.mode === 'both' && !set.final) facts.push(set.busy ? 'The AI is looking…' : !picked ? 'No AI picks yet' : !S.compare ? 'The AI has picked' : !set.me ? '' : d ? `You differ on ${plural(d, 'photo')}` : 'You agree');
-  const flags = [problem(set), status === 'done' && !k && 'Keep at least one photo', unsure(set) && 'The AI wasn’t sure' + (set.doubt ? ': ' + set.doubt : '')];
+  const flags = [problem(set), status === 'done' && !k && 'Keep at least one photo', unsure(set) && 'The AI wasn’t sure' + (set.doubt ? ': ' + set.doubt : '. Ask again to hear why')];
   return h('article', { className:'set ' + status, id:'set-' + n },
     h('div', { className:'head' },
       h('div', {}, h('div', { className:'medium' }, `Set ${n}`), h('div', { className:'small muted' }, facts.filter(Boolean).join(' • '), ...flags.filter(Boolean).map((f, i) => h('span', { className:'flag' }, (i || facts.some(Boolean) ? ' • ' : '') + f)))),
