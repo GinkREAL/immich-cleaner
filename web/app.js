@@ -812,8 +812,15 @@ function toggleZoom() {
   endZoom(); v.zooming = true; $('viewer').classList.add('zooming');
   const settle = () => { if (v.zooming && S.view === v) { slideTo(v.i, 'instant'); moveZoom(0, 0); } }; settle(); requestAnimationFrame(settle);      // it may have been sliding still
 }
+// Side by side, the photo follows the mouse: point left to see its left side, all the way to the edges. What is under the pointer is what
+// the wheel zooms towards too. In the comparison the mouse is needed for the sliders, so there you drag.
+$('slides').addEventListener('pointermove', e => {
+  const v = S.view; if (!v?.zooming || S.wipe || e.pointerType !== 'mouse') return;
+  const { left, top, w, t } = zoomed(), within = (x, size) => Math.min(size, Math.max(0, x)), k = 1 - v.zoom.z;
+  moveZoom(k * within(e.clientX - left, w) - v.zoom.x, k * within(e.clientY - top, t) - v.zoom.y);
+});
 const dragPhoto = box => e => {    // drag to move around; in the comparison, a click chooses the photo under the pointer
-  const layer = e.target.closest('.layer'); if (e.button || (S.wipe ? !layer : !S.view.zooming)) return;
+  const layer = e.target.closest('.layer'); if (e.button || (S.wipe ? !layer : !S.view.zooming || e.pointerType === 'mouse')) return;
   let x = e.clientX, y = e.clientY, moved = 0; box.setPointerCapture(e.pointerId);
   box.onpointermove = m => { moved += Math.abs(m.clientX - x) + Math.abs(m.clientY - y); if (moved > 4) { box.classList.add('dragging'); moveZoom(m.clientX - x, m.clientY - y); } x = m.clientX; y = m.clientY; };
   box.onpointerup = box.onpointercancel = () => { box.onpointermove = box.onpointerup = null; box.classList.remove('dragging'); if (moved <= 4 && layer) choose(+layer.dataset.n); };
