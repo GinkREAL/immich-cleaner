@@ -74,6 +74,8 @@ class PhotoSet {
 const allKept = set => Object.fromEntries(set.photos.map(p => [p.id, { keep:true, why:'' }]));
 const aiPicked = set => !!set.ai && !set.hand;
 const unasked = set => !set.final && !aiPicked(set) && !(S.mode === 'ai' && set.hand);
+// Picks you made by hand in AI mode become yours when that mode ends, so that the AI's answer can't replace them.
+const toYours = set => { if (set.hand) Object.assign(set, { was:set.me, me:set.ai, ai:null, hand:false }); };
 const most = () => Math.max(0, parseInt($('maxKeep').value, 10) || 0);
 const skipped = set => S.mode !== 'me' && $('small').value === 'skip' && set.photos.length <= most() && !set.busy && unasked(set);      // you can still ask for one of these by itself
 const aiMissing = set => unasked(set) && !skipped(set);
@@ -342,7 +344,7 @@ async function find() {
       const photos = g.map(a => ({ id:a.id, hash:a.thumbhash, file:a.originalFileName, bytes:a.exifInfo?.fileSizeInByte || 0, fav:!!a.isFavorite, edited:!!a.isEdited, pixels:a.width * a.height || 0, dims:a.width && a.height ? `${a.width} × ${a.height}` : '', when:Date.parse(a.localDateTime) || 0 }));
       const set = new PhotoSet(photos); let old = saved[set.key]; const whole = m => m && photos.every(p => m[p.id]) ? m : null;
       if (old?.marks) old = Object.values(old.marks).some(m => m.why) ? { ai:old.marks, sure:old.sure } : { me:old.marks };      // saved before picks were kept apart
-      if (old) { set.me = whole(old.me); set.ai = whole(old.ai) && keepFavorites(photos, old.ai); set.sure = old.sure !== false; set.doubt = old.doubt || ''; set.hand = !!old.hand; }
+      if (old) { set.me = whole(old.me); set.ai = whole(old.ai) && keepFavorites(photos, old.ai); set.sure = old.sure !== false; set.doubt = old.doubt || ''; set.hand = !!old.hand; if (S.mode !== 'ai') toYours(set); }
       S.sets.push(set);
     }
     const n = S.sets.reduce((t, s) => t + s.photos.length, 0), back = S.sets.filter(s => s.status === 'done').length;
@@ -442,13 +444,16 @@ function check(text, numbers, max) {
   if (max && kept > max) throw new Error(`keep at most ${max}`);
   return d;
 }
+// Whether an error is about opening a photo, and not about the length, a busy server or the answer's format.
+const cantRead = e => e.status >= 400 && e.status !== 429 && e.status !== 503 && /image|picture|photo|heic|heif|media|mime|unknown format/i.test(e.message) && /read|decod|encod|open|load|identif|support|invalid|format|process/i.test(e.message)
+  && !/response_format|json|schema|reasoning|context|token|busy|waiting|larger than|too (long|large|many|big)/i.test(e.message);
 async function stream(messages, signal) {
   const body = { model:$('model').value, messages, stream:true, temperature:.3, max_tokens:12000 };
   const extra = { reasoning_effort:$('effort').value, response_format:{ type:'json_schema', json_schema:{ name:'choices', schema:SCHEMA } } };
   const post = b => askModel('/chat/completions', { method:'POST', signal, headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(b) });
   let r;
   try { r = await post({ ...body, ...extra }); }
-  catch (e) { if ((e.status !== 400 && e.status !== 422) || /image|picture/i.test(e.message)) throw e; r = await post(body); }   // some servers refuse the extras; the answer is checked either way
+  catch (e) { if ((e.status !== 400 && e.status !== 422) || cantRead(e)) throw e; r = await post(body); }   // some servers refuse the extras; the answer is checked either way
   const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', out = '', end = '';
   for (;;) {
     const { value, done } = await rd.read();
@@ -488,7 +493,7 @@ Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"doubt":""}.
     let text;
     try { text = await stream(messages, signal); }
     catch (e) {
-      if (!raw || e instanceof Fatal || !(e.status >= 400) || signal.aborted) throw e;      // perhaps it can't open HEIC: once more with previews, and no more HEIC in this run
+      if (!raw || signal.aborted || !cantRead(e)) throw e;      // perhaps it can't open HEIC: once more with previews, and no more HEIC in this run
       if (!S.noHeic) { S.noHeic = true; prepared.clear(); toast('The model’s server didn’t take HEIC photos, so they go at preview size. The README says how to teach Basalt.', { bad:true }); }
       return decide(photos, numbers, max, signal, after);
     }
@@ -504,6 +509,8 @@ function keepFavorites(photos, marks) {
   for (const p of photos) { const m = marks[p.id]; if (p.fav && !m.keep && m.why && !m.mine) marks[p.id] = { keep:true, why:`Kept because it’s a favorite. The AI said: ${m.why}` }; }
   return marks;
 }
+// Models like to fill in every field: "None.", "No doubt, photo 2 is the sharpest."
+const noDoubt = t => /^(none|no|nope|n\/a|null|sure|-)\W*$/i.test(t) || (/^((there )?(is |are |’s |'s )?(no|not any|without( any)?) (real |major |significant )?(doubts?|uncertainty|hesitation)|i(’|'| a)m (very |quite )?(sure|certain|confident))\b/i.test(t) && !/\b(but|however|though|although|except)\b/i.test(t));
 async function judge(set, signal, after) {
   const max = most(), marks = {};
   let pool = set.photos, sure = true; const doubts = [];
@@ -511,7 +518,7 @@ async function judge(set, signal, after) {
     const parts = partsOf(pool), next = [];
     for (const [i, part] of parts.entries()) {
       const d = await decide(part, part.map(p => set.photos.indexOf(p) + 1), max && parts.length > 1 ? Math.min(max, part.length - 1) : max, signal, () => parts[i + 1] || after());
-      const why = String(d.doubt || '').trim(); if (why && !/^(none|no|no doubts?|n\/a|null|sure|-)\.?$/i.test(why)) { sure = false; doubts.push(why); }
+      const why = String(d.doubt || '').trim(); if (why && !noDoubt(why)) { sure = false; doubts.push(why); }
       for (const m of d.photos) marks[set.photos[m.number - 1].id] = { keep:m.keep, why:String(m.reason).trim() };
       next.push(...part.filter(p => marks[p.id].keep));
     }
@@ -666,7 +673,7 @@ function drawMode() {
   $('modelRow').hidden = S.mode === 'me';
 }
 function setMode(mode) {
-  S.mode = mode; S.compare = false; S.filter = 'all'; drawMode(); saveOptions(); drawAll();
+  S.mode = mode; S.compare = false; S.filter = 'all'; if (mode !== 'ai' && S.album) { S.sets.forEach(toYours); saveChoices(); } drawMode(); saveOptions(); drawAll();
   if (mode !== 'me' && !S.model && S.last.connected) connect(true);
 }
 function compare(on) {
@@ -683,7 +690,7 @@ function flip(set, p) {      // to Trash first: an untouched set starts out with
     if (!set.ai) Object.assign(set, { ai:allKept(set), hand:true, sure:true });
     const m = set.ai[p.id]; set.ai[p.id] = { keep:!m.keep, why:m.why, mine:!!m.why && !m.mine };
   } else { set.me = { ...(set.me || allKept(set)) }; set.me[p.id] = { keep:!set.me[p.id].keep, why:'' }; set.was = null; }
-  set.error = ''; saveChoices(); drawSet(set); drawStatus();
+  set.error = ''; if (S.mode === 'ai') set.aiError = ''; saveChoices(); drawSet(set); drawStatus();
 }
 // The first press decides which way you work. Keep: this one is the best, so the others go. Trash: this one goes, the others stay.
 function pick(set, p, keep) {
@@ -691,20 +698,20 @@ function pick(set, p, keep) {
   if (set.marks[p.id] || !keep) return flip(set, p);
   const marks = Object.fromEntries(set.photos.map(q => [q.id, { keep:q === p || q.fav, why:'' }]));      // favorites are never dropped along the way
   if (S.mode === 'ai') Object.assign(set, { ai:marks, hand:true, sure:true }); else Object.assign(set, { me:marks, was:null });
-  set.error = ''; saveChoices(); drawSet(set); drawStatus();
+  set.error = ''; if (S.mode === 'ai') set.aiError = ''; saveChoices(); drawSet(set); drawStatus();
 }
 function keepAll(set) {
   if (locked(set)) return;
   if (S.mode !== 'ai') { set.me = allKept(set); set.was = null; }
   else if (!set.ai) Object.assign(set, { ai:allKept(set), hand:true, sure:true });
   else for (const p of set.photos) { const m = set.ai[p.id]; if (!m.keep) set.ai[p.id] = { keep:true, why:m.why, mine:!!m.why && !m.mine }; }
-  set.error = ''; saveChoices(); drawSet(set); drawStatus();
+  set.error = ''; if (S.mode === 'ai') set.aiError = ''; saveChoices(); drawSet(set); drawStatus();
 }
 
 /* ---------- viewer ---------- */
 // All photos of a set lie side by side and slide past: by wheel, swipe, arrows, or a click on the strip below.
 function view(set, i) {
-  S.view = { set, i, to:null, zoom:{ z:1, x:0, y:0 } }; clearTimeout(easing); $('viewer').classList.remove('zooming', 'easing');
+  S.view = { set, i, to:null, opened:performance.now(), zoom:{ z:1, x:0, y:0 } }; clearTimeout(easing); $('viewer').classList.remove('zooming', 'easing');
   $('slides').replaceChildren(...set.photos.map(p => h('img', { alt:p.file, draggable:false, src:photoUrl(p) })));
   $('film').replaceChildren(...set.photos.map((p, n) => h('button', { 'aria-label':`Photo ${n + 1}`, onclick:() => S.wipe ? inOut(n) : go(n) }, h('img', { alt:'', draggable:false, src:photoUrl(p) }))));
   if (!$('viewer').open) $('viewer').showModal();
@@ -714,7 +721,7 @@ function drawView() {
   const { set, i } = S.view, p = set.photos[i], m = set.marks[p.id], ai = S.compare && !set.final && aiSays(set, p);
   [...$('slides').children].forEach((img, n) => {
     img.classList.toggle('now', n === i);
-    const url = photoUrl(set.photos[n], 'preview'); if (Math.abs(n - i) < 2 && img.dataset.big !== url) { img.dataset.big = url; const big = new Image(); big.onload = () => { img.src = url; }; big.src = url; }      // small first, sharp once loaded
+    const url = photoUrl(set.photos[n], 'preview'); if (Math.abs(n - i) < 2 && img.dataset.big !== url) { img.dataset.big = url; const big = new Image(); big.onload = () => { if (!img.dataset.sharp) img.src = url; }; big.src = url; }      // small first, sharp once loaded
   });
   [...$('film').children].forEach((b, n) => { const k = set.marks[set.photos[n].id]; b.className = k ? (k.keep ? 'keep' : 'trash') : ''; b.setAttribute('aria-current', String(n === i)); if (S.wipe && S.view.shown?.includes(n)) b.classList.add('in'); });
   drawTags();
@@ -762,7 +769,7 @@ function lay(shown) {
   const v = S.view; v.shown = shown; v.cuts = shown.map((_, k) => k / shown.length).concat(1);
   if (!shown.includes(v.i)) v.i = v.to = shown[0];
   $('wipe').replaceChildren(
-    ...shown.map(n => { const img = h('img', { alt:v.set.photos[n].file, draggable:false, onload:fitWipe, src:photoUrl(v.set.photos[n]) }), big = new Image(); big.onload = () => { img.src = big.src; }; big.src = photoUrl(v.set.photos[n], 'preview'); return h('div', { className:'layer', 'data-n':n }, img); }),
+    ...shown.map(n => { const img = h('img', { alt:v.set.photos[n].file, draggable:false, onload:fitWipe, src:photoUrl(v.set.photos[n]) }), big = new Image(); big.onload = () => { if (!img.dataset.sharp) img.src = big.src; }; big.src = photoUrl(v.set.photos[n], 'preview'); return h('div', { className:'layer', 'data-n':n }, img); }),
     ...shown.slice(1).map((n, k) => h('button', { className:'bar-v', role:'slider', 'aria-label':`Between photo ${shown[k] + 1} and ${n + 1}`, 'aria-valuemin':0, 'aria-valuemax':100, onpointerdown:e => dragBar(e, k + 1), onkeydown:e => { const d = { ArrowLeft:-.02, ArrowRight:.02 }[e.key]; if (d) { e.preventDefault(); moveBar(k + 1, v.cuts[k + 1] + d); } } }, icon('grip'))),
     ...shown.map(n => h('button', { className:'tag', 'data-n':n, 'aria-label':`Photo ${n + 1}`, onclick:() => choose(n) }, String(n + 1))));
   fitWipe(); placeWipe(); drawView();
@@ -814,7 +821,7 @@ function moveZoom(dx, dy) {
   zoom.x = hold(zoom.x + dx, w); zoom.y = hold(zoom.y + dy, t);
   imgs.forEach((img, k) => {
     img.style.transform = zoom.z > 1 ? `translate(${zoom.x}px,${zoom.y}px) scale(${zoom.z})` : '';
-    const p = set.photos[which[k]]; if (zoom.z > 1.5 && img.dataset.full !== p.id) { img.dataset.full = p.id; const big = new Image(); big.onload = () => { img.src = big.src; }; big.src = photoUrl(p, 'fullsize'); }      // sharper, where Immich has more to give
+    const p = set.photos[which[k]]; if (zoom.z > 1.5 && img.dataset.full !== p.id) { img.dataset.full = p.id; const big = new Image(); big.onload = () => { img.dataset.sharp = 1; img.src = big.src; }; big.src = photoUrl(p, 'fullsize'); }      // sharper, where Immich has more to give
   });
   $('vZoom').textContent = zoom.z > 1 ? `${zoom.z.toFixed(1)}×` : 'Zoom'; $('vZoom').setAttribute('aria-pressed', String(!!zooming || zoom.z > 1));
 }
@@ -834,6 +841,7 @@ function toggleZoom() {
   if (S.wipe) return resetZoom();                                        // there the wheel always zooms
   if (v.zooming) { v.zooming = false; return resetZoom(endZoom); }
   endZoom(); v.zooming = true; $('viewer').classList.add('zooming');
+  if (!matchMedia('(hover: hover)').matches) { const { w, t } = zoomed(); v.zoom = { z:2.5, x:w * -.75, y:t * -.75 }; }      // no wheel on a touchscreen: straight to the middle, then drag
   const settle = () => { if (v.zooming && S.view === v) { slideTo(v.i, 'instant'); moveZoom(0, 0); } }; settle(); requestAnimationFrame(settle);      // it may have been sliding still
 }
 // Side by side, the photo follows the mouse: point left to see its left side, all the way to the edges. What is under the pointer is what
@@ -874,7 +882,8 @@ function under(e) {
 }
 let pressed = null;                // both halves of the click count, so that letting go of a slider out there doesn't close anything
 $('viewer').addEventListener('pointerdown', e => { pressed = under(e); });
-$('viewer').addEventListener('click', e => { const at = under(e); if (at === null || at !== pressed) return; if (at === 'beside') $('viewer').close(); else go(at); });
+$('viewer').addEventListener('click', e => { const at = under(e); if (at === null || at !== pressed || (e.detail > 1 && e.timeStamp - S.view.opened < 700)) return;      // the second half of a double-click on the card
+  if (at === 'beside') $('viewer').close(); else go(at); });
 $('viewer').addEventListener('close', () => { const { set, i } = S.view; shown(set)?.querySelector(`[data-focus="view${set.photos[i].id}"]`)?.focus(); });
 addEventListener('resize', () => { if ($('viewer').open) { slideTo(S.view.i, 'instant'); fitWipe(); if (S.view.zooming) moveZoom(0, 0); } });
 $('viewer').addEventListener('keydown', e => {
@@ -940,7 +949,7 @@ function exportResults() {
 
 /* ---------- wiring ---------- */
 $('theme').onclick = () => theme(true); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => theme());
-$('album').onclick = openAlbums; $('tabs').onclick = e => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); }; $('from').oninput = $('to').oninput = drawDates; $('useDates').onclick = pickDates; $('albumSearch').oninput = drawAlbums; $('albumSearch').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); }; $('find').onclick = find;
+$('album').onclick = openAlbums; $('tabs').onclick = e => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); }; $('from').oninput = $('to').oninput = drawDates; $('useDates').onclick = pickDates; $('from').onkeydown = $('to').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); if (!$('useDates').disabled) pickDates(); } }; $('albumSearch').oninput = drawAlbums; $('albumSearch').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); }; $('find').onclick = find;
 $('connect').onclick = () => connect();
 $('start').onclick = () => { if (S.running) { S.stop.abort(); drawStatus(); } else if (!S.model) connect(); else run(); };
 $('trashAll').onclick = trashAll; $('undo').onclick = () => restore(S.undo.at(-1)); $('export').onclick = exportResults;
