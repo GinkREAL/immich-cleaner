@@ -1,6 +1,6 @@
 # Similar photos, for Immich
 
-Finds bursts of similar photos in an [Immich](https://immich.app) album, helps you choose the ones to keep, and moves the rest to Immich's trash.
+Finds bursts of similar photos in an [Immich](https://immich.app) album or a range of dates, helps you choose the ones to keep, and moves the rest to Immich's trash.
 
 It is a static page that Caddy serves from Immich's own address, at `/tools/cleaner/`. It uses your Immich sign-in, so there is no API key and nothing new to run.
 

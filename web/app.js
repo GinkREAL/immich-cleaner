@@ -48,11 +48,12 @@ const ICONS = {
   alert:'M12,2L1,21H23M12,6L19.53,19H4.47M11,10V14H13V10M11,16V18H13V16',
   compare:'M19,3H14V5H19V18L14,12V21H19A2,2 0 0,0 21,19V5C21,3.89 20.1,3 19,3M10,18H5L10,12M10,3H5C3.89,3 3,3.89 3,5V19A2,2 0 0,0 5,21H10V23H12V1H10V3Z',
   grip:'M18,16V13H15V22H13V2H15V11H18V8L22,12L18,16M2,12L6,16V13H9V22H11V2H9V11H6V8L2,12Z',
+  calendar:'M9,10H7V12H9V10M13,10H11V12H13V10M17,10H15V12H17V10M19,3H18V1H16V3H8V1H6V3H5C3.89,3 3,3.9 3,5V19A2,2 0 0,0 5,21H19A2,2 0 0,0 21,19V5A2,2 0 0,0 19,3M19,19H5V8H19V19Z',
   back:'M20,11V13H8L13.5,18.5L12.08,19.92L4.16,12L12.08,4.08L13.5,5.5L8,11H20Z',
   link:'M4,1C2.89,1 2,1.89 2,3V7C2,8.11 2.89,9 4,9H1V11H13V9H10C11.11,9 12,8.11 12,7V3C12,1.89 11.11,1 10,1H4M4,3H10V7H4V3M3,13V18L3,20H10V18H5V13H3M14,13C12.89,13 12,13.89 12,15V19C12,20.11 12.89,21 14,21H11V23H23V21H20C21.11,21 22,20.11 22,19V15C22,13.89 21.11,13 20,13H14M14,15H20V19H14V15Z',
 };
 
-const S = { me:null, albums:[], pick:'', album:null, sets:[], model:false, last:{ connected:false, model:'' }, mode:'me', compare:false, finding:false, running:false, trashing:false, leaving:false, wipe:false, stop:null, filter:'all', times:[], undo:[], view:null };
+const S = { me:null, albums:[], pick:'', album:null, sets:[], model:false, last:{ connected:false, model:'' }, range:null, mode:'me', compare:false, finding:false, running:false, trashing:false, leaving:false, wipe:false, stop:null, filter:'all', times:[], undo:[], view:null };
 const $ = id => document.getElementById(id);
 
 // A set keeps your picks and the AI's apart. Which of the two counts depends on who picks: S.mode is 'me', 'ai' or 'both'.
@@ -165,7 +166,7 @@ function saveChoices() {
   S.full = !ok;
 }
 const OPTIONS = ['how', 'gap', 'alike', 'llm', 'effort', 'detail', 'atOnce', 'maxKeep', 'criteria'];
-function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:S.pick, mode:S.mode, wipe:S.wipe }); }
+function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:S.pick, range:S.range, mode:S.mode, wipe:S.wipe }); }
 
 /* ---------- start-up ---------- */
 function theme(flip) {            // shares Immich's own light or dark setting
@@ -205,8 +206,9 @@ function albumFacts(a) {
     owner && owner.id !== S.me.id ? `Shared by ${owner.name}` : a.shared && 'Shared'].filter(Boolean);
 }
 function drawPicked() {
-  const a = S.albums.find(a => a.id === S.pick);
-  $('album').replaceChildren(...(a ? [cover(a), h('span', { className:'grow' }, h('b', {}, a.albumName || 'Untitled'), h('small', {}, albumFacts(a).join(' • ')))] : [h('span', { className:'grow' }, S.albums.length ? 'Choose an album' : 'No albums yet')]), icon('right'));
+  const a = S.albums.find(a => a.id === S.pick), [face, name, facts] = a ? [cover(a), a.albumName || 'Untitled', albumFacts(a).join(' • ')]
+    : S.pick === DATES ? [h('span', { className:'cover' }, icon('calendar')), rangeName(S.range), 'All your photos from these days'] : [];
+  $('album').replaceChildren(...(name ? [face, h('span', { className:'grow' }, h('b', {}, name), h('small', {}, facts))] : [h('span', { className:'grow' }, 'Choose an album or dates')]), icon('right'));
 }
 function drawAlbums() {
   const want = $('albumSearch').value.trim().toLowerCase(), months = new Map();
@@ -215,14 +217,38 @@ function drawAlbums() {
     months.set(m, [...(months.get(m) || []), a]);
   }
   $('albumList').replaceChildren(...[...months].map(([m, list]) => h('section', {}, h('h3', {}, m, h('small', {}, plural(list.length, 'album'))),
-    h('div', { className:'covers' }, ...list.map(a => h('button', { type:'button', className:'album', disabled:!a.assetCount, 'aria-pressed':String(a.id === S.pick), 'data-album':a.id, onclick:() => pickAlbum(a.id) },
+    h('div', { className:'covers' }, ...list.map(a => h('button', { type:'button', className:'album', disabled:!a.assetCount, 'aria-pressed':String(a.id === S.pick), 'data-album':a.id, onclick:() => picked(a.id) },
       cover(a), h('b', { title:a.albumName }, a.albumName || 'Untitled'), ...albumFacts(a).map(t => h('small', {}, t))))))));
   if (!months.size) $('albumList').append(h('p', { className:'empty' }, 'No albums found'));
 }
-function pickAlbum(id) { S.pick = id; $('albums').close(); $('find').disabled = false; drawPicked(); saveOptions(); $('find').focus(); }
+function picked(id) { S.pick = id; $('albums').close(); $('find').disabled = false; drawPicked(); saveOptions(); $('find').focus(); }
 function openAlbums() {
-  $('albumSearch').value = ''; drawAlbums(); $('albums').showModal();
-  const now = $('albumList').querySelector('[aria-pressed=true]'); if (now) { now.focus(); now.scrollIntoView({ block:'center' }); }
+  $('albumSearch').value = ''; drawAlbums(); $('from').value = S.range?.from || ''; $('to').value = S.range?.to || ''; drawDates();
+  showTab(S.pick === DATES || !S.albums.length ? 'dates' : 'album'); $('albums').showModal();
+  const now = $('albumList').querySelector('[aria-pressed=true]'); if (now && !$('albumTab').hidden) { now.focus(); now.scrollIntoView({ block:'center' }); }
+}
+function showTab(tab) {
+  $('albumTab').hidden = tab !== 'album'; $('datesTab').hidden = tab !== 'dates';
+  for (const b of $('tabs').children) b.setAttribute('aria-pressed', String(b.dataset.tab === tab));
+}
+
+/* ---------- or a range of dates: days as they were where the photo was taken, the way Immich shows them ---------- */
+const DATES = 'dates';
+const DAY = 864e5;
+const isDay = d => /^\d{4}-\d\d-\d\d$/.test(d || '') && !isNaN(Date.parse(d));
+const rangeName = ({ from, to }) => dates({ day:'numeric', month:'short', year:'numeric' }).formatRange(Date.parse(from), Date.parse(to));
+function presets() {
+  const now = new Date(), y = now.getFullYear(), m = now.getMonth(), d = now.getDate(), day = (...a) => new Date(Date.UTC(...a)).toISOString().slice(0, 10), today = day(y, m, d);
+  return [['Today', today, today], ['Last 7 days', day(y, m, d - 6), today], ['Last 30 days', day(y, m, d - 29), today], ['This month', day(y, m, 1), today], ['Last month', day(y, m - 1, 1), day(y, m, 0)], ['This year', day(y, 0, 1), today]];
+}
+function drawDates() {
+  const from = $('from').value, to = $('to').value;
+  $('presets').replaceChildren(...presets().map(([name, a, b]) => h('button', { type:'button', 'aria-pressed':String(a === from && b === to), onclick:() => { $('from').value = a; $('to').value = b; drawDates(); } }, name)));
+  $('useDates').disabled = !isDay(from) && !isDay(to);
+}
+function pickDates() {             // one date alone means that day; the two may be given either way round
+  const [from, to] = [$('from').value || $('to').value, $('to').value || $('from').value].sort();
+  S.range = { from, to }; picked(DATES);
 }
 async function boot() {
   frame();
@@ -234,8 +260,9 @@ async function boot() {
     S.mode = old.mode || (old.connected ? 'ai' : 'me');      // whoever used the AI before there was a choice keeps it
     S.wipe = !!old.wipe; drawMode(); drawModel(false); if (S.last.connected && S.mode !== 'me') connect(true);   // only then: a first visit should not set off a permission question
     S.albums = (await getJson('/api/albums')).sort((a, b) => newest(b) - newest(a) || a.albumName.localeCompare(b.albumName));
-    if (S.albums.some(a => a.id === old.album)) S.pick = old.album;
-    drawPicked(); $('album').disabled = !S.albums.length; $('find').disabled = !S.pick;
+    if (isDay(old.range?.from) && isDay(old.range?.to)) S.range = old.range;
+    if (S.albums.some(a => a.id === old.album) || (old.album === DATES && S.range)) S.pick = old.album;
+    drawPicked(); $('album').disabled = false; $('find').disabled = !S.pick;
     if ((await getJson('/api/server/features')).trash !== true) warn('The trash is turned off in Immich, so this tool can’t remove photos. You can still look for similar ones.');
   } catch (e) {
     if (e instanceof SignedOut && !S.me) return location.replace(SIGN_IN);      // nothing has been shown yet; Immich's login leads back here
@@ -244,14 +271,20 @@ async function boot() {
 }
 
 /* ---------- find the sets ---------- */
-async function albumPhotos(id) {
+async function readPhotos(which) {
   const all = new Map();
   for (let page = 1; page;) {
-    const { assets } = await getJson('/api/search/metadata', { method:'POST', body:{ albumIds:[id], page, size:1000, withExif:true } });
+    const { assets } = await getJson('/api/search/metadata', { method:'POST', body:{ ...which, page, size:1000, withExif:true } });
     assets.items.forEach(a => all.set(a.id, a));
-    say(`Reading the album: ${plural(all.size, 'photo')}`);
+    say(`Reading your photos: ${plural(all.size, 'photo')}`);
     page = Number(assets.nextPage) || 0;
   }
+  return all;
+}
+// Immich searches by the moment a photo was taken, which abroad can fall on another day than its own date. So ask for a day more on both sides.
+async function photosFrom({ from, to }) {
+  const all = await readPhotos({ takenAfter:new Date(Date.parse(from) - DAY).toISOString(), takenBefore:new Date(Date.parse(to) + 2 * DAY).toISOString(), visibility:'timeline' });
+  for (const [id, a] of all) { const day = String(a.localDateTime).slice(0, 10); if (day < from || day > to || !mine(a)) all.delete(id); }
   return all;
 }
 const usable = a => a.type === 'IMAGE' && !a.isTrashed && !a.isOffline;
@@ -287,7 +320,7 @@ async function find() {
   S.finding = true; warn(''); $('find').disabled = $('album').disabled = true; drawStatus();
   try {
     await sameUser(); saveOptions();
-    const picked = { id:S.pick, name:S.albums.find(a => a.id === S.pick).albumName }, album = await albumPhotos(picked.id), how = $('how').value, total = album.size;
+    const byDate = S.pick === DATES, range = S.range, picked = { id:S.pick, name:byDate ? rangeName(range) : S.albums.find(a => a.id === S.pick).albumName }, album = byDate ? await photosFrom(range) : await readPhotos({ albumIds:[picked.id] }), how = $('how').value, total = album.size;
     let others = 0;
     for (const [id, a] of album) if (!usable(a)) album.delete(id); else if (!mine(a)) { album.delete(id); others++; }
     const root = new Map(), top = id => { while (root.has(id)) id = root.get(id); return id; };
@@ -309,7 +342,7 @@ async function find() {
       S.sets.push(set);
     }
     const n = S.sets.reduce((t, s) => t + s.photos.length, 0), back = S.sets.filter(s => s.status === 'done').length;
-    say(`${S.sets.length ? `${plural(n, 'photo')} in ${plural(S.sets.length, 'set')}, out of ${total.toLocaleString()} in the album.` : ''}${back ? ` ${plural(back, 'set')} already picked last time.` : ''}${others ? ` Left out ${plural(others, 'photo')} that belong${others === 1 ? 's' : ''} to other people.` : ''}`.trim());
+    say(`${S.sets.length ? `${plural(n, 'photo')} in ${plural(S.sets.length, 'set')}, out of ${total.toLocaleString()}${byDate ? ` from ${picked.name}` : ' in the album'}.` : ''}${back ? ` ${plural(back, 'set')} already picked last time.` : ''}${others ? ` Left out ${plural(others, 'photo')} that belong${others === 1 ? 's' : ''} to other people.` : ''}`.trim());
     $('empty').textContent = 'No similar photos found. Under Options, try a longer gap or a looser match.';
   } catch (e) { say(''); warn(e.message, e instanceof SignedOut); }
   S.finding = false; $('album').disabled = $('find').disabled = false; drawAll();
@@ -848,7 +881,7 @@ function exportResults() {
 
 /* ---------- wiring ---------- */
 $('theme').onclick = () => theme(true); matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => theme());
-$('album').onclick = openAlbums; $('albumSearch').oninput = drawAlbums; $('albumSearch').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); }; $('find').onclick = find;
+$('album').onclick = openAlbums; $('tabs').onclick = e => { if (e.target.dataset.tab) showTab(e.target.dataset.tab); }; $('from').oninput = $('to').oninput = drawDates; $('useDates').onclick = pickDates; $('albumSearch').oninput = drawAlbums; $('albumSearch').onkeydown = e => { if (e.key === 'Enter') e.preventDefault(); }; $('find').onclick = find;
 $('connect').onclick = () => connect();
 $('start').onclick = () => { if (S.running) { S.stop.abort(); drawStatus(); } else if (!S.model) connect(); else run(); };
 $('trashAll').onclick = trashAll; $('undo').onclick = () => restore(S.undo.at(-1)); $('export').onclick = exportResults;

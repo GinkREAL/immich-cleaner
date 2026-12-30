@@ -32,7 +32,7 @@
         <p class="muted" id="intro">Find photos that were taken moments apart or look alike, choose the ones to keep, and move the rest to the trash.</p>
 
         <section class="card setup">
-          <div class="field grow"><span class="small medium" id="albumLabel">Album</span><button class="picked" id="album" aria-haspopup="dialog" aria-describedby="albumLabel" disabled>Loading albums…</button></div>
+          <div class="field grow"><span class="small medium" id="albumLabel">Photos from</span><button class="picked" id="album" aria-haspopup="dialog" aria-describedby="albumLabel" disabled>Loading albums…</button></div>
           <button class="primary" id="find" disabled>Find similar photos</button>
           <fieldset class="modes" id="modes"><legend class="small medium">Who picks</legend>
             <label><input type="radio" name="mode" value="me" checked><span><b>You</b><small>Pick by hand. No AI needed.</small></span></label>
@@ -72,8 +72,13 @@
 <div class="toasts" id="toasts" aria-live="polite"></div>
 
 <dialog id="albums" aria-labelledby="albumsTitle"><form method="dialog">
-  <header><h2 id="albumsTitle">Choose an album</h2><button class="icon ghost" id="closeAlbums" aria-label="Close"></button></header>
-  <div class="body"><input type="search" id="albumSearch" placeholder="Search albums" aria-label="Search albums" autocomplete="off"><div id="albumList"></div></div>
+  <header><h2 id="albumsTitle">Choose photos</h2><button class="icon ghost" id="closeAlbums" aria-label="Close"></button></header>
+  <div class="tabs" id="tabs"><button type="button" data-tab="album">Album</button><button type="button" data-tab="dates">Dates</button></div>
+  <div class="body" id="albumTab"><input type="search" id="albumSearch" placeholder="Search albums" aria-label="Search albums" autocomplete="off"><div id="albumList"></div></div>
+  <div class="body dates" id="datesTab"><p class="small muted">All your own photos from these days, in an album or not. Archived and locked photos are left out.</p>
+    <div class="chips" id="presets"></div>
+    <div class="two"><div class="field"><label for="from">From</label><input type="date" id="from"></div><div class="field"><label for="to">To and including</label><input type="date" id="to"></div></div>
+    <button type="button" class="primary" id="useDates" disabled>Use these dates</button></div>
 </form></dialog>
 
 <dialog id="options" aria-labelledby="optionsTitle"><form method="dialog">

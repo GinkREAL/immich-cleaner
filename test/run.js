@@ -16,6 +16,7 @@ PHOTOS.push({ ...PHOTOS[0], id:uid(501), j:1, ownerId:OTHER, localDateTime:'2026
 const owner = (id, name) => [{ role:'owner', user:{ id, name } }], album = (n, albumName, startDate, endDate, assetCount, cover, more) => ({ id:uid(n), albumName, startDate, endDate, assetCount, albumThumbnailAssetId:cover && uid(cover), shared:false, albumUsers:owner(ME, 'Alex Sample'), ...more });
 const ALBUMS = [album(5001, 'Garden', '2025-12-30', '2025-12-31', 12, 9), album(5002, 'Just made', undefined, undefined, 0, null), album(5000, 'Beach & <i>sun</i>', '2026-08-01', '2026-08-05', PHOTOS.length, 1),
   album(5003, 'Winter walk', '2026-01-01', '2026-01-01', 40, 11), album(5004, 'City weekend', '2026-07-30', '2026-08-02', 85, 4, { shared:true, albumUsers:owner(OTHER, 'Sam') }), album(5005, 'Cover is gone', '2025-12-01', '2025-12-02', 7, 7777)];
+const LIBRARY = [...PHOTOS, { ...PHOTOS[5], id:uid(600), localDateTime:'2026-08-03T10:00:06.000Z' }];      // one more, in no album
 function svg({ g, j }, w = 1280) {
   const [a, b, c] = [['#8ec5ff', '#ffe0b0', '#3f7d4e'], ['#ffb38a', '#ffd9c2', '#7a4a6b'], ['#a7d8e8', '#eaf6e9', '#c9a66b'], ['#5a6fb5', '#c7b5e0', '#2f3b5c'], ['#f4d58d', '#fdf3d7', '#8a9a5b']][g] || ['#ff2020', '#300', '#0f0'];
   const x = 640 + (j % 3 - 1) * 14, shut = j % 3 === 1, eye = dx => shut ? `<path d="M${x + dx - 20} 420q20 14 40 0" stroke="#333" stroke-width="7" fill="none"/>` : `<circle cx="${x + dx}" cy="420" r="13" fill="#333"/>`;
@@ -36,11 +37,13 @@ function fakeImmich(st) {
     if (p === '/api/server/features') return send(200, { trash:st.trash });
     if (p === '/api/albums' && q.method === 'GET') return send(200, ALBUMS);
     if (p === '/api/duplicates' && q.method === 'GET') return send(200, st.dups);
-    if (p === '/api/search/metadata') { const { page } = JSON.parse(body); return setTimeout(send, st.wait, 200, { assets:{ items:PHOTOS.slice((page - 1) * 20, page * 20).map(a => ({ ...a, isTrashed:st.gone.has(a.id), isFavorite:a.isFavorite || st.fav.has(a.id) })), nextPage:page * 20 < PHOTOS.length ? String(page + 1) : null } }); }
-    const o = p.match(/^\/api\/assets\/(.+)\/original$/); if (o) { r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(PHOTOS.find(a => a.id === o[1]), 4032)); }
+    if (p === '/api/search/metadata') { const { page, albumIds, takenAfter, takenBefore, visibility } = JSON.parse(body); st.asks = [...(st.asks || []), { albumIds, visibility }];
+      const PHOTOS = LIBRARY.filter(a => { const t = Date.parse(a.localDateTime) - st.ahead * 36e5; return (albumIds ? a.id !== uid(600) : t >= Date.parse(takenAfter) && t <= Date.parse(takenBefore)); });
+      return setTimeout(send, st.wait, 200, { assets:{ items:PHOTOS.slice((page - 1) * 20, page * 20).map(a => ({ ...a, isTrashed:st.gone.has(a.id), isFavorite:a.isFavorite || st.fav.has(a.id) })), nextPage:page * 20 < PHOTOS.length ? String(page + 1) : null } }); }
+    const o = p.match(/^\/api\/assets\/(.+)\/original$/); if (o) { r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(LIBRARY.find(a => a.id === o[1]), 4032)); }
     const m = p.match(/^\/api\/assets\/(.+)\/thumbnail$/);
     if (m && url.searchParams.get('size') === 'fullsize') { const heic = st.heic.has(m[1]) || url.searchParams.get('edited') === 'true'; r.writeHead(302, { Location:heic ? 'thumbnail?size=preview&edited=true' : 'original?edited=false' }); return r.end(); }
-    if (m) { if (st.bad.has(m[1]) && url.searchParams.get('size') === 'preview') return send(404, {}); if (url.searchParams.get('edited') !== 'true') return send(400, {}); if (!PHOTOS.some(a => a.id === m[1])) return send(404, {}); r.setHeader('Content-Type', 'image/svg+xml'); const pic = svg(PHOTOS.find(a => a.id === m[1])); st.calls.at(-1).size = url.searchParams.get('size'); return url.searchParams.get('size') === 'preview' && st.photoWait ? setTimeout(() => r.end(pic), st.photoWait) : r.end(pic); }
+    if (m) { if (st.bad.has(m[1]) && url.searchParams.get('size') === 'preview') return send(404, {}); if (url.searchParams.get('edited') !== 'true') return send(400, {}); if (!LIBRARY.some(a => a.id === m[1])) return send(404, {}); r.setHeader('Content-Type', 'image/svg+xml'); const pic = svg(LIBRARY.find(a => a.id === m[1])); st.calls.at(-1).size = url.searchParams.get('size'); return url.searchParams.get('size') === 'preview' && st.photoWait ? setTimeout(() => r.end(pic), st.photoWait) : r.end(pic); }
     if (p === '/api/assets' && q.method === 'DELETE') { let ids; try { ({ ids } = JSON.parse(body)); } catch { return send(400, { message:'Invalid JSON' }); } if ((ids ||= []).some(i => st.lost.has(i))) return send(400, { message:'Not found or no asset.delete access' }); ids.forEach(i => st.gone.add(i)); return st.cut ? r.destroy() : setTimeout(send, st.wait, 204); }
     if (p === '/api/trash/restore/assets') { if (st.lost.size) return send(400, { message:'Not found or no asset.delete access' }); JSON.parse(body).ids.forEach(i => st.gone.delete(i)); return send(200, { count:1 }); }
     send(404, { message:'nope' });
@@ -68,7 +71,7 @@ function fakeModel(st, origin) {
 let port = 9200, browser, bad = 0; process.setMaxListeners(30);
 async function world(name, opt, body) {
   const [web, im, ll] = [port++, port++, port++], origin = `http://immich.localhost:${web}`, checks = [];
-  const st = { busy:0, signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), fav:new Set(), lost:new Set(), heic:new Set(), dups:[], wait:0, photoWait:0, gaps:[], ...opt };
+  const st = { busy:0, signedIn:true, user:ME, trash:true, cors:true, calls:[], asked:[], gone:new Set(), bad:new Set(), fav:new Set(), lost:new Set(), heic:new Set(), dups:[], ahead:0, wait:0, photoWait:0, gaps:[], ...opt };
   const a = http.createServer(fakeImmich(st)).listen(im), b = http.createServer(fakeModel(st, origin)).listen(ll);
   const conf = path.join(os.tmpdir(), `similar-${web}.caddy`);
   fs.writeFileSync(conf, `{\n\tadmin off\n\tauto_https off\n}\n${origin} {\n\timport ${ROOT}/cleaner.caddy 127.0.0.1:${im} ${ROOT}\n\treverse_proxy 127.0.0.1:${im}\n}\n`);
@@ -184,7 +187,7 @@ const TESTS = {
     st.wait = 300; await page.click('#find'); await until('S.finding'); ck('old sets are locked during a search', await page.evaluate('[document.getElementById("sets").inert, document.getElementById("trashAll").disabled]'), [true, true]); await idle();
   }],
   'album picker': [{ dark:true }, async ({ st, page, open, until, ck, shot }) => {
-    await open(); ck('nothing chosen yet', [(await page.innerText('#album')).trim(), await page.isDisabled('#find')], ['Choose an album', true]); await page.click('#album');
+    await open(); ck('nothing chosen yet', [(await page.innerText('#album')).trim(), await page.isDisabled('#find')], ['Choose an album or dates', true]); await page.click('#album');
     const seen = () => page.evaluate('[...document.querySelectorAll("#albumList section")].map(s => [s.querySelector("h3").firstChild.textContent, ...[...s.querySelectorAll("b")].map(b => b.textContent)])');
     ck('by month, newest first', await seen(), [['August 2026', 'Beach & <i>sun</i>', 'City weekend'], ['January 2026', 'Winter walk'], ['December 2025', 'Garden', 'Cover is gone'], ['No photos yet', 'Just made']]);
     await until('document.querySelectorAll("#albumList img.cover").length === 4 && [...document.querySelectorAll("#albumList img.cover")].every(i => i.naturalWidth)'); ck('covers, and a placeholder where there is none', await page.locator('#albumList span.cover').count(), 2);
@@ -274,6 +277,14 @@ const TESTS = {
     await page.focus('.bar-v'); await page.keyboard.press('ArrowRight'); ck('sliders by keyboard', (await see()).cuts[1], 22); await page.keyboard.press('Escape');
     await page.click('#set-4 .photo:nth-child(6) .open'); await until('S.view.shown'); ck('remembered; a large set starts with four', (await see()).shown, [5, 6, 7, 8]); await page.click('#film button:nth-of-type(12)'); ck('add one', await see(), { shown:[5, 6, 7, 8, 12], cuts:[0, 20, 40, 60, 80, 100], now:12 }); await page.click('#film button:nth-of-type(5)'); ck('take one out', (await see()).shown, [6, 7, 8, 12]); await shot('19-wipe-many');
     await page.keyboard.press('c'); ck('back to one photo, the same one', [await page.innerText('#vCount'), await page.isVisible('#stage'), await page.isVisible('#vPrev')], ['12 / 14', false, true]); await page.waitForTimeout(300); ck('and it stays', await page.innerText('#vCount'), '12 / 14');
+  }],
+  'a range of dates': [{ ahead:12 }, async ({ st, page, open, until, ck, shot }) => {
+    const search = async () => { await page.click('#find'); await until('!S.finding && S.album'); return page.evaluate('S.sets.map(s => s.photos.length)'); }, dates = async (a, b) => { await page.click('#album'); await page.click('[data-tab=dates]'); await page.fill('#from', a); await page.fill('#to', b); await page.click('#useDates'); };
+    await open(); await page.click('#album'); ck('albums first', [await page.isVisible('#albumTab'), await page.isVisible('#datesTab')], [true, false]); await page.click('[data-tab=dates]'); ck('no dates, no button', await page.isDisabled('#useDates'));
+    ck('shortcuts', await page.evaluate('presets().map(p => p[0]).join() + presets().every(p => isDay(p[1]) && isDay(p[2]) && p[1] <= p[2])'), 'Today,Last 7 days,Last 30 days,This month,Last month,This yeartrue'); await page.click('#presets button:nth-child(5)'); ck('fill both', await page.evaluate('document.getElementById("from").value.endsWith("-01") && document.getElementById("to").value >= document.getElementById("from").value')); await page.waitForTimeout(150); await shot('20-dates'); await page.keyboard.press('Escape');
+    await dates('2026-08-02', '2026-08-03'); ck('says which', /Aug 2 – 3, 2026/.test(await page.innerText('#album'))); ck('only those days, by the date on the photo, also without an album', await search(), [2, 6]); ck('asks for the timeline, not an album', st.asks.at(-1), { visibility:'timeline' }); ck('counts them', /8 photos in 2 sets, out of 8 from Aug 2/.test(await page.innerText('#message')), true);
+    await page.click('#set-1 .photo:nth-child(1) .choice .yes'); await dates('2026-08-05', '2026-08-01'); ck('either way round', await page.evaluate('S.range'), { from:'2026-08-01', to:'2026-08-05' }); ck('a longer range, without other people’s', await search(), [3, 2, 6, 14, 3]); ck('picks carry over between ranges', await page.evaluate('S.sets.map(s => s.status)'), ['waiting', 'done', 'waiting', 'waiting', 'waiting']);
+    await page.reload(); await until('!document.getElementById("album").disabled'); ck('remembered', /Aug 1 – 5, 2026/.test(await page.innerText('#album'))); await dates('2026-08-04', ''); ck('one date is one day', await search(), [14]); await dates('2024-01-01', '2024-01-02'); ck('nothing there', [await search(), /No similar photos/.test(await page.innerText('#empty'))], [[], true]);
   }],
   'failing photos': [{}, async ({ st, page, open, find, model, until, ck }) => {
     await open(); await model(); await until('S.model'); await find(); [1, 4, 6].forEach(n => st.bad.add(uid(n)));
