@@ -424,7 +424,7 @@ function check(text, count, max) {
   if (max && kept > max) throw new Error(`keep at most ${max}`);
   return d;
 }
-async function stream(messages, signal, tell) {
+async function stream(messages, signal) {
   const body = { model:$('model').value, messages, stream:true, temperature:.3, max_tokens:12000 };
   const extra = { reasoning_effort:$('effort').value, response_format:{ type:'json_schema', json_schema:{ name:'choices', schema:SCHEMA } } };
   const post = b => askModel('/chat/completions', { method:'POST', signal, headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(b) });
@@ -441,9 +441,7 @@ async function stream(messages, signal, tell) {
       let j; try { j = JSON.parse(l.slice(5)); } catch { continue; }
       if (j.error) throw new Error(j.error.message || 'the model reported an error');
       const c = j.choices?.[0]; if (!c) continue;
-      const t = c.delta?.reasoning_content || c.delta?.reasoning;
-      if (t) tell(t);
-      if (c.delta?.content) { if (!out) tell('\n\nWriting the answer'); out += c.delta.content; }
+      if (c.delta?.content) out += c.delta.content;      // its thinking comes separately and is left out
       if (c.finish_reason) end = c.finish_reason;
     }
     if (done) break;
@@ -451,18 +449,11 @@ async function stream(messages, signal, tell) {
   if (end === 'length') throw new Error('The answer was cut off. Try less thinking.');
   return out;
 }
-// The thoughts of one set at a time are on show. Each set keeps its own, so that another can take over halfway.
-function show(set) { S.shown = set; $('thoughts').textContent = set?.thoughts || ''; $('liveStrip').replaceChildren(...(set?.photos || []).map(p => h('img', { src:photoUrl(p), alt:'' }))); drawLive(); }
 function drawLive() {
   const now = S.sets.filter(s => s.busy), names = now.map(s => S.sets.indexOf(s) + 1);
-  $('liveTitle').textContent = now.length === 1 ? `The AI is looking at set ${names[0]}, ${plural(now[0].photos.length, 'photo')}` : now.length ? `The AI is looking at sets ${names.join(', ')}` + (S.shown && !blind() ? `. Showing set ${S.sets.indexOf(S.shown) + 1}` : '') : '';
+  $('live').textContent = now.length > 1 ? `The AI is looking at sets ${names.join(', ')}` : now.length ? `The AI is looking at set ${names[0]}` : '';
 }
-function think(set, t) {
-  set.thoughts += t; if (S.shown !== set) return;
-  const box = $('thoughts'), low = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.append(t); if (low) box.scrollTop = box.scrollHeight;
-}
-async function decide(photos, max, signal, after, tell) {
+async function decide(photos, max, signal, after) {
   // Numbers only: IDs get miscopied, and file names bias the answer.
   const content = [{ type:'text', text:`These ${photos.length} photos were grouped automatically because they look alike or were taken moments apart. Decide for each one: keep or reject. If a photo shows a different subject or scene from the others, it was grouped by mistake: keep it.
 
@@ -476,11 +467,10 @@ Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"sure":true}
   const soon = after(); if (soon) prepare(soon).catch(() => {});      // a photo that fails here is tried again when its turn comes
   const messages = [{ role:'user', content }];
   for (let attempt = 1; ; attempt++) {
-    const text = await stream(messages, signal, tell);
+    const text = await stream(messages, signal);
     try { return check(text, photos.length, max); }
     catch (e) {
       if (attempt === 2) throw new Error('No usable answer: ' + e.message);
-      tell(`\n\nAsking again: ${e.message}\n\n`);
       messages.push({ role:'assistant', content:text || '(empty)' }, { role:'user', content:`That can't be used: ${e.message}. Answer again.` });
     }
   }
@@ -490,13 +480,13 @@ function keepFavorites(photos, marks) {
   for (const p of photos) { const m = marks[p.id]; if (p.fav && !m.keep && m.why && !m.mine) marks[p.id] = { keep:true, why:`Kept because it’s a favorite. The AI said: ${m.why}` }; }
   return marks;
 }
-async function judge(set, signal, after, tell) {
+async function judge(set, signal, after) {
   const max = Math.max(0, parseInt($('maxKeep').value, 10) || 0), marks = {};
   let pool = set.photos, sure = true;
   for (;;) {
     const parts = partsOf(pool), next = [];
     for (const [i, part] of parts.entries()) {
-      const d = await decide(part, max && parts.length > 1 ? Math.min(max, part.length - 1) : max, signal, () => parts[i + 1] || after(), tell);
+      const d = await decide(part, max && parts.length > 1 ? Math.min(max, part.length - 1) : max, signal, () => parts[i + 1] || after());
       if (!d.sure) sure = false;
       for (const p of d.photos) { marks[part[p.number - 1].id] = { keep:p.keep, why:String(p.reason).trim() }; if (p.keep) next.push(part[p.number - 1]); }
     }
@@ -519,12 +509,11 @@ async function run(only) {
   const worker = async () => {
     while (at < list.length && !signal.aborted && !stopped) {
       const set = list[at++]; if (!wanted(set)) continue;
-      Object.assign(set, { busy:true, aiError:'', thoughts:'' }); drawSet(set); drawStatus();
-      if (S.shown?.busy) drawLive(); else show(set);
+      Object.assign(set, { busy:true, aiError:'' }); drawSet(set); drawStatus(); drawLive();
       const t0 = performance.now();
       try {
         const who = sameUser(); who.catch(() => {});      // asked alongside, so the model needn't wait for it
-        const { marks, sure } = await judge(set, signal, () => { const s = upNext(); return s && partsOf(s.photos)[0]; }, t => think(set, t));
+        const { marks, sure } = await judge(set, signal, () => { const s = upNext(); return s && partsOf(s.photos)[0]; });
         Object.assign(set, { ai:marks, sure, hand:false }); failed = 0;
         S.times.push((performance.now() - t0) / 1000 / set.photos.length / workers); saveChoices(); await who;      // last, so that a finished answer is kept even if the sign-in just ended
       } catch (e) {
@@ -533,10 +522,10 @@ async function run(only) {
         else { set.aiError = e.message; if (++failed >= 3 && !stopped) { warn('Stopped after three failed sets in a row. The last one: ' + e.message); stopped = true; } }
       }
       set.busy = false; drawSet(set); drawStatus();
-      if (S.shown === set) { const other = S.sets.find(s => s.busy); if (other) show(other); } else drawLive();
+      drawLive();
     }
   };
-  const workers = Math.min(+$('atOnce').value || 1, list.length); S.shown = null;
+  const workers = Math.min(+$('atOnce').value || 1, list.length);
   await Promise.all(Array.from({ length:workers }, worker));
   if (!only && !signal.aborted && !stopped) toast(blind() ? 'The AI has picked. Finish your own picks, then compare.' : 'Finished. Look through the sets and change anything you disagree with.');
   if (S.smaller.size) toast(`${plural(S.smaller.size, 'photo')} went at preview size, because Immich has no full-size version. An admin can turn that on in Immich’s image settings.`);
@@ -637,10 +626,10 @@ function drawStatus() {
     S.compare && (apart.length ? `You differ on ${plural(apart.reduce((t, s) => t + differ(s).length, 0), 'photo')} in ${plural(apart.length, 'set')}` : all.some(s => s.me && aiPicked(s)) && 'You agree on everything you both picked'),
     n && `${plural(n, 'photo')} to trash${bytes ? `, ${megabytes(bytes)}` : ''}`, S.running && recent.length && todo.length && `AI: about ${clock(left)} left`].filter(Boolean).map(t => h('span', {}, t)));
   if (S.running) document.title = `${all.length - todo.length}/${all.length} Similar photos`;
-  $('start').hidden = S.mode === 'me'; $('liveStrip').hidden = $('thoughts').hidden = blind();
+  $('start').hidden = S.mode === 'me';
   $('start').replaceChildren(icon(S.running ? 'pause' : 'wand'), S.running ? (S.stop.signal.aborted ? 'Pausing…' : 'Pause the AI') : S.model ? 'Let the AI pick' : 'Connect a model');
   $('start').disabled = S.finding || S.trashing || (S.running ? S.stop.signal.aborted : S.model && !todo.length);
-  $('compare').hidden = !both; $('compare').disabled = !done.length || S.finding || S.trashing; $('compare').replaceChildren(S.compare ? 'Back to picking' : 'Compare');
+  $('compare').hidden = !both; $('compare').disabled = (!done.length && !S.compare) || S.finding || S.trashing; $('compare').replaceChildren(S.compare ? 'Back to picking' : 'Compare');
   $('trashAll').hidden = blind(); $('trashAll').replaceChildren(icon('trash'), n ? `Trash ${n.toLocaleString()}` : 'Trash'); $('trashAll').disabled = !n || S.finding || S.running || S.trashing;
   $('undo').hidden = !S.undo.length; $('undo').disabled = S.trashing; $('export').hidden = !done.length;
 }
@@ -896,7 +885,7 @@ $('options').addEventListener('close', () => {
 });
 $('forget').onclick = async () => {
   if (S.finding || S.running || S.trashing) return toast(S.running ? 'Pause the AI first' : 'Wait a moment, then try again', { bad:true });
-  store.forget(); S.sets.forEach(s => { if (!s.final) s.forget(); }); drawAll(); toast('Picks forgotten');
+  store.forget(); S.sets.forEach(s => { if (!s.final) s.forget(); }); S.compare = false; S.filter = 'all'; drawAll(); toast('Picks forgotten');
 };
 $('vPrev').onclick = () => step(-1); $('vNext').onclick = () => step(1); $('vWipe').onclick = () => setWipe(!S.wipe); $('vKeep').onclick = () => vPick(true); $('vTrash').onclick = () => vPick(false); $('vClose').onclick = () => $('viewer').close();
 addEventListener('beforeunload', e => { if (!S.leaving && (S.running || S.trashing)) e.preventDefault(); });

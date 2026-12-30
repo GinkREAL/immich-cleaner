@@ -136,7 +136,7 @@ const TESTS = {
   'whole flow': [{ wrongOnce:true, slow:40 }, async ({ st, page, open, find, model, until, ck, removed, shot }) => {
     await open(); await shot('1-start'); await model(); await until('S.model'); await find();
     ck('sets, without the odd one out or other people’s', await page.evaluate('S.sets.map(s => s.photos.length)'), [3, 2, 5, 14, 3]); ck('says so', /belongs to other people/.test(await page.innerText('#message')));
-    await page.click('#start'); await until('S.sets[1].status === "running" && document.getElementById("thoughts").textContent.length > 40'); await shot('2-running');
+    await page.click('#start'); await until('S.sets[1].status === "running"'); await shot('2-running');
     await until('!S.running && S.times.length', 40000);
     ck('all chosen', await page.evaluate('S.sets.map(s => s.status)'), Array(5).fill('done')); ck('one retry, and rounds for 14', st.asked.map(a => [a.n, a.turns]), [[3, 1], [3, 3], [2, 1], [5, 1], [7, 1], [7, 1], [2, 1], [3, 1]]);
     ck('model gets no names, ids or cookies', st.asked.every(a => !a.body.includes('IMG_') && !a.body.includes(uid(1).slice(0, 13)) && !a.cookie)); ck('gets real pictures', st.asked.every(a => a.body.includes('data:image/jpeg;base64,/9j/')));
@@ -200,7 +200,7 @@ const TESTS = {
   'both pick, then compare': [{ slow:30 }, async ({ st, page, open, find, model, mode, until, ck, removed, shot }) => {
     const text = s => page.innerText(s), flip = (s, p) => page.click(`#set-${s} .photo:nth-child(${p}) .choice [aria-pressed=false] >> nth=-1`);
     await open(); ck('starts with you, and no AI in sight', [await page.isChecked('input[value=me]'), await page.isVisible('#modelRow')], [true, false]); await find(); ck('no AI buttons', [await page.isVisible('#start'), await page.locator('#sets .primary').count()], [false, 0]);
-    await model('both'); await until('S.model'); await page.click('#start'); await until('S.running'); ck('its thinking is hidden', await page.isVisible('#thoughts'), false);
+    await model('both'); await until('S.model'); await page.click('#start'); await until('S.running'); ck('only says where it is', /^The AI is looking at set \d$/.test(await page.innerText('#live')));
     await flip(1, 1); await flip(1, 3); ck('you can pick while it works', await page.evaluate('[S.running, out(S.sets[0]).length]'), [true, 2]); await shot('13-blind'); await until('!S.running');
     await flip(2, 1); await flip(2, 1); ck('its picks stay hidden', [/Eyes open|Soft focus/.test(await text('#sets')), await page.locator('.photo.differ').count(), await page.isVisible('#trashAll'), await page.locator('#sets .danger').count()], [false, 0, false, 0]);
     ck('but it says they are there', /The AI has picked/.test(await text('#set-1')) && /You: 2 of 5 sets/.test(await text('#counts')) && /AI: 5 of 5 sets/.test(await text('#counts')));
@@ -210,7 +210,7 @@ const TESTS = {
     await page.click('#set-1 [data-focus=take]'); ck('take its picks', await page.evaluate('[out(S.sets[0]).map(p => p.id), differ(S.sets[0]).length]'), [[uid(2), uid(3)], 0]); await page.click('#set-1 [data-focus=take]'); ck('and go back', await page.evaluate('out(S.sets[0]).map(p => p.id)'), [uid(1), uid(3)]);
     await page.click('#filters button:first-child'); ck('sets you skipped', /You haven’t picked yet/.test(await page.textContent('#set-3')) && await page.locator('#set-3 .danger').count() === 0);
     await page.click('#trashAll'); ck('warns that you differ', /differ on 2 photos/.test(await text('#askText'))); await page.click('#askYes'); await until('S.undo.length && !S.trashing'); ck('trashes yours', [...st.gone].sort(), [uid(1), uid(3)]);
-    await page.click('#undo'); await until('!S.undo.length && !S.trashing'); await mode('ai'); ck('the AI’s own picks are untouched', await page.evaluate('S.sets.map(s => kept(s).length)'), [1, 2, 1, 1, 1]); await flip(1, 2);
+    await page.click('#undo'); await until('!S.undo.length && !S.trashing'); await page.evaluate('S.sets.forEach(s => { s.meWas = s.me; s.me = null; }); drawStatus()'); ck('never stuck in the comparison', await page.isDisabled('#compare'), false); await page.evaluate('S.sets.forEach(s => { s.me = s.meWas; }); drawStatus()'); await mode('ai'); ck('the AI’s own picks are untouched', await page.evaluate('S.sets.map(s => kept(s).length)'), [1, 2, 1, 1, 1]); await flip(1, 2);
     await page.reload(); await until('S.model'); await page.click('#find'); await until('S.sets.length && !S.finding'); ck('all of it survives a reload', await page.evaluate('[S.mode, kept(S.sets[0]).length]'), ['ai', 2]);
     await mode('both'); await page.click('#compare'); ck('changing its pick is not its opinion', await page.evaluate('[S.sets[0].photos.map(p => aiSays(S.sets[0], p).keep), S.sets[0].photos.map(p => S.sets[0].me[p.id].keep)]'), [[true, false, false], [false, true, false]]);
     await mode('me'); ck('back to only you', [await page.evaluate('S.sets.map(s => s.status)'), await page.isVisible('#modelRow')], [['done', 'done', 'waiting', 'waiting', 'waiting'], false]);
@@ -246,7 +246,7 @@ const TESTS = {
   }],
   'two sets at once': [{ slow:150 }, async ({ st, page, open, find, model, until, ck, shot }) => {
     await open(); await model(); await until('S.model'); await page.click('#openOptions'); await page.selectOption('#atOnce', '2'); await page.click('#saveOptions'); await find();
-    await page.click('#start'); await until('S.sets.filter(s => s.busy).length === 2 && document.getElementById("thoughts").textContent.length > 20'); ck('says which', /sets 1, 2\. Showing set 1/.test(await page.innerText('#liveTitle'))); ck('thoughts aren’t mixed', (await page.innerText('#thoughts')).match(/Comparing/g).length, 1); st.slow = 20;
+    await page.click('#start'); await until('S.sets.filter(s => s.busy).length === 2'); ck('says which', await page.innerText('#live'), 'The AI is looking at sets 1, 2'); st.slow = 20;
     await until('!S.running'); ck('two, never more', st.most, 2); ck('all sets, once each', [await page.evaluate('S.sets.every(aiPicked)'), st.asked.length], [true, 7]); ck('each got its own answer', await page.evaluate('S.sets.map(s => Object.keys(s.ai).length)'), [3, 2, 5, 14, 3]);
     await page.click('#openOptions'); await page.click('#forget'); await page.click('#closeOptions'); [1, 4, 6].forEach(n => st.bad.add(uid(n))); await page.click('#start'); await until('S.running'); await until('!S.running'); ck('failures stop it here too', [/three failed/.test(await page.innerText('#alertText')), await page.evaluate('S.sets.some(s => s.busy)')], [true, false]);
     st.bad.clear(); await page.click('#start'); await until('S.sets.filter(s => s.busy).length === 2'); await page.click('#start'); await until('!S.running', 3000); ck('pause stops both', await page.evaluate('S.sets.some(s => s.busy)'), false);
@@ -299,7 +299,7 @@ const TESTS = {
     st.cors = true; st.plain = true; st.bad.add(uid(4)); await page.click('#connect'); await until('S.model'); await page.click('#start'); await until('S.running'); await until('!S.running');
     ck('a photo that fails to load skips its set', await page.evaluate('S.sets.map(s => s.status)'), ['done', 'error', 'done', 'done', 'done']); ck('works without the extras', st.asked.some(a => !a.body.includes('response_format')));
     await page.click('#openOptions'); await page.click('#forget'); ck('forgets choices', await page.evaluate('[S.sets.every(s => s.status === "waiting"), Object.keys(localStorage).filter(k => k.includes("album-")).length]'), [true, 0]); await page.click('#closeOptions');
-    st.slow = 80; await page.click('#start'); await until('document.getElementById("thoughts").textContent.length > 5'); await page.click('#start'); await until('!S.running', 5000); ck('pause stops at once, choices intact', await page.evaluate('S.sets[0].status'), 'waiting');
+    st.slow = 80; await page.click('#start'); await until('S.sets[0].busy'); await page.click('#start'); await until('!S.running', 5000); ck('pause stops at once, choices intact', await page.evaluate('S.sets[0].status'), 'waiting');
   }],
 };
 (async () => {
