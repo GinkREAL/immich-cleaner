@@ -36,10 +36,22 @@ The server has to allow requests from your Immich address. This setting is usual
 
 Your browser may ask whether the page can reach your local network. That is this connection.
 
+### HEIC originals in Basalt
+
+With **Photo size sent** on Original, HEIC photos go to the model's server untouched, because browsers can't open them. Basalt needs an add-on for that. In the Basalt folder, in PowerShell:
+
+```powershell
+uv pip install pillow-heif
+Set-Content .venv\Lib\site-packages\heic.pth "import pillow_heif; pillow_heif.register_heif_opener()"
+```
+
+Then restart Basalt. Running `uv sync` or installing a new version removes it, so do this again afterwards. To undo it, delete `heic.pth`. Without it, HEIC photos go at preview size.
+
 ## How it stays safe
 
 - **Caddy writes the trash request itself**, always with `force: false`. The page sends only a list of photo IDs, and anything else is refused.
 - **A content security policy** limits the page to the few Immich addresses it needs. It can't delete albums, empty the trash or reach any other website. The policy limits addresses, not what is done with them, so a bug in the page could at worst create an album or ungroup Immich's duplicates.
+- **Originals can only be downloaded**, through a rule in Caddy that does nothing else.
 - **It checks that Immich's trash is on** before every request. When it's off, Immich deletes for good.
 - **Immich checks every request**, as it always does. The page itself holds no photos or names, and sends anyone who isn't signed in to Immich's login.
 - Only your own photos are considered, not other people's in a shared album.

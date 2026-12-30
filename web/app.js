@@ -384,8 +384,15 @@ function drawModel(ok, bad = false) {
   $('modelHint').textContent = ok ? 'Running on this computer' : 'The AI is a vision model that runs on this computer. Your photos go nowhere else.';
   $('connect').lastChild.textContent = ok ? 'Check again' : 'Connect';
 }
+// A browser can't open HEIC, but the model's server may. So that goes there untouched; if it is refused, the preview goes instead.
+async function untouched(p) {
+  const blob = await (await call(`original/${encodeURIComponent(p.id)}`)).blob();
+  return new Promise((yes, no) => { const r = new FileReader(); r.onload = () => yes(r.result); r.onerror = () => no(new Error('A photo could not be read, so this set was skipped.')); r.readAsDataURL(blob); });
+}
+const isHeic = p => /\.(heic|heif|hif)$/i.test(p.file);
 async function picture(p) {
   const full = $('detail').value === 'original'; let img;
+  if (full && isHeic(p) && !p.edited && !S.noHeic) return untouched(p);
   try { img = await loadPhoto(p, full ? 'fullsize' : 'preview'); } catch (e) { if (!full || e instanceof Fatal) throw e; img = await loadPhoto(p, 'preview'); }
   const w = img.naturalWidth, t = img.naturalHeight, k = Math.min(1, full ? Math.sqrt(MOST_PIXELS / (w * t)) : +$('detail').value / Math.max(w, t));
   if (full && w * t < Math.min(MOST_PIXELS, p.pixels) * .9) S.smaller.add(p.id);
@@ -395,14 +402,15 @@ async function picture(p) {
 }
 // Photos are made ready ahead of time, so that the model never waits for them: while it looks at one part, the next one loads.
 const prepared = new Map();       // a few parts' worth, oldest out first
+const MOST_HELD = 150e6;          // characters; originals are large
 const partsOf = pool => { const n = Math.ceil(pool.length / BATCH); return Array.from({ length:n }, (_, i) => pool.slice(Math.floor(i * pool.length / n), Math.floor((i + 1) * pool.length / n))); };
 async function prepare(photos) {
   const urls = []; let at = 0;
   await Promise.all(Array.from({ length:4 }, async () => {
     while (at < photos.length) {
       const i = at++, p = photos[i], key = $('detail').value + p.id;
-      if (!prepared.has(key)) { const job = picture(p); prepared.set(key, job); job.catch(() => prepared.delete(key)); }
-      if (prepared.size > BATCH * (2 + +$('atOnce').value)) prepared.delete(prepared.keys().next().value);
+      if (!prepared.has(key)) { const job = picture(p); prepared.set(key, job); job.then(u => { job.size = u.length; }, () => prepared.delete(key)); }
+      const held = [...prepared.values()].reduce((n, j) => n + (j.size || 0), 0); if (prepared.size > BATCH * (2 + +$('atOnce').value) || (held > MOST_HELD && prepared.size > 1)) for (const old of prepared.keys()) if (old !== key) { prepared.delete(old); break; }
       urls[i] = await prepared.get(key);
     }
   }));
@@ -430,7 +438,7 @@ async function stream(messages, signal) {
   const post = b => askModel('/chat/completions', { method:'POST', signal, headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(b) });
   let r;
   try { r = await post({ ...body, ...extra }); }
-  catch (e) { if (e.status !== 400 && e.status !== 422) throw e; r = await post(body); }   // some servers refuse the extras; the answer is checked either way
+  catch (e) { if ((e.status !== 400 && e.status !== 422) || /image|picture/i.test(e.message)) throw e; r = await post(body); }   // some servers refuse the extras; the answer is checked either way
   const rd = r.body.getReader(), dec = new TextDecoder(); let buf = '', out = '', end = '';
   for (;;) {
     const { value, done } = await rd.read();
@@ -462,12 +470,18 @@ ${$('criteria').value.trim()}
 ${max ? `Keep at most ${max}. ` : ''}Always keep at least one. Look at every photo and compare them with each other.
 
 Answer in JSON: {"photos":[{"number":1,"reason":"...","keep":true}],"doubt":""}. For each photo give its number, a reason of one short sentence about what is visible in that photo, and keep as true or false. If they are truly alike and you can't tell which is best, say why in doubt, in one short sentence that names the photos by number. If you are sure, leave doubt empty.` }];
-  const urls = await prepare(photos); signal.throwIfAborted();
+  const urls = await prepare(photos), raw = urls.some(u => !u.startsWith('data:image/jpeg')); signal.throwIfAborted();
   urls.forEach((url, i) => content.push({ type:'text', text:`Photo ${numbers[i]}:` }, { type:'image_url', image_url:{ url } }));
   const soon = after(); if (soon) prepare(soon).catch(() => {});      // a photo that fails here is tried again when its turn comes
   const messages = [{ role:'user', content }];
   for (let attempt = 1; ; attempt++) {
-    const text = await stream(messages, signal);
+    let text;
+    try { text = await stream(messages, signal); }
+    catch (e) {
+      if (!raw || e instanceof Fatal || !(e.status >= 400) || signal.aborted) throw e;      // perhaps it can't open HEIC: once more with previews, and no more HEIC in this run
+      if (!S.noHeic) { S.noHeic = true; prepared.clear(); toast('The model’s server didn’t take HEIC photos, so they go at preview size. The README says how to teach Basalt.', { bad:true }); }
+      return decide(photos, numbers, max, signal, after);
+    }
     try { return check(text, numbers, max); }
     catch (e) {
       if (attempt === 2) throw new Error('No usable answer: ' + e.message);
@@ -504,7 +518,7 @@ async function run(only) {
   if (!S.model) { await connect(); if (!S.model) return; }
   S.running = true; S.stop = new AbortController(); const { signal } = S.stop;
   warn(''); say(''); $('live').hidden = false; $('find').disabled = $('album').disabled = true; refresh();
-  let failed = 0, stopped = false, at = 0; S.smaller = new Set();
+  let failed = 0, stopped = false, at = 0; S.smaller = new Set(); S.noHeic = false;
   const wanted = s => !s.final && !s.busy && (only || aiMissing(s));      // sets handled by hand while the AI was busy drop out
   const upNext = () => list.slice(at).find(wanted);
   const worker = async () => {

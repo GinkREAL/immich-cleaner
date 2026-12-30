@@ -39,8 +39,9 @@ function fakeImmich(st) {
     if (p === '/api/duplicates' && q.method === 'GET') return send(200, st.dups);
     if (p === '/api/search/metadata') { const { page, albumIds, takenAfter, takenBefore, visibility } = JSON.parse(body); st.asks = [...(st.asks || []), { albumIds, visibility }];
       const PHOTOS = LIBRARY.filter(a => { const t = Date.parse(a.localDateTime) - st.ahead * 36e5; return (albumIds ? a.id !== uid(600) : t >= Date.parse(takenAfter) && t <= Date.parse(takenBefore)); });
-      return setTimeout(send, st.wait, 200, { assets:{ items:PHOTOS.slice((page - 1) * 20, page * 20).map(a => ({ ...a, isTrashed:st.gone.has(a.id), isFavorite:a.isFavorite || st.fav.has(a.id) })), nextPage:page * 20 < PHOTOS.length ? String(page + 1) : null } }); }
-    const o = p.match(/^\/api\/assets\/(.+)\/original$/); if (o) { r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(LIBRARY.find(a => a.id === o[1]), 4032)); }
+      return setTimeout(send, st.wait, 200, { assets:{ items:PHOTOS.slice((page - 1) * 20, page * 20).map(a => ({ ...a, originalFileName:st.heic.has(a.id) ? 'IMG.HEIC' : a.originalFileName, isTrashed:st.gone.has(a.id), isFavorite:a.isFavorite || st.fav.has(a.id) })), nextPage:page * 20 < PHOTOS.length ? String(page + 1) : null } }); }
+    const o = p.match(/^\/api\/assets\/(.+)\/original$/); if (o && st.heic.has(o[1])) { r.setHeader('Content-Type', 'image/heic'); return r.end('HEIC of ' + o[1]); }
+    if (o) { r.setHeader('Content-Type', 'image/svg+xml'); return r.end(svg(LIBRARY.find(a => a.id === o[1]), 4032)); }
     const m = p.match(/^\/api\/assets\/(.+)\/thumbnail$/);
     if (m && url.searchParams.get('size') === 'fullsize') { const heic = st.heic.has(m[1]) || url.searchParams.get('edited') === 'true'; r.writeHead(302, { Location:heic ? 'thumbnail?size=preview&edited=true' : 'original?edited=false' }); return r.end(); }
     if (m) { if (st.bad.has(m[1]) && url.searchParams.get('size') === 'preview') return send(404, {}); if (url.searchParams.get('edited') !== 'true') return send(400, {}); if (!LIBRARY.some(a => a.id === m[1])) return send(404, {}); r.setHeader('Content-Type', 'image/svg+xml'); const pic = svg(LIBRARY.find(a => a.id === m[1])); st.calls.at(-1).size = url.searchParams.get('size'); return url.searchParams.get('size') === 'preview' && st.photoWait ? setTimeout(() => r.end(pic), st.photoWait) : r.end(pic); }
@@ -49,7 +50,7 @@ function fakeImmich(st) {
     send(404, { message:'nope' });
   }); };
 }
-function jpegSize(url) { const b = Buffer.from(url.split(',')[1], 'base64'); for (let i = 2; i < b.length; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xc2) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)]; }
+function jpegSize(url) { if (url.startsWith('data:image/heic')) return Buffer.from(url.split(',')[1], 'base64').toString(); const b = Buffer.from(url.split(',')[1], 'base64'); for (let i = 2; i < b.length; i += 2 + b.readUInt16BE(i + 2)) if (b[i + 1] >= 0xc0 && b[i + 1] <= 0xc2) return [b.readUInt16BE(i + 7), b.readUInt16BE(i + 5)]; }
 function fakeModel(st, origin) {
   return (q, r) => { let body = ''; q.on('data', d => body += d).on('end', async () => {
     if (st.cors) { r.setHeader('Access-Control-Allow-Origin', origin); r.setHeader('Access-Control-Allow-Headers', 'content-type'); }
@@ -58,6 +59,7 @@ function fakeModel(st, origin) {
     if (st.idle) st.gaps.push(Date.now() - st.idle); st.idle = 0; st.most = Math.max(st.most || 0, ++st.busy);
     const d = JSON.parse(body), pics = d.messages[0].content.filter(c => c.type === 'image_url'); st.asked.push({ sizes:pics.map(c => jpegSize(c.image_url.url)), n:pics.length, turns:d.messages.length, body, cookie:q.headers.cookie });
     if (st.plain && d.response_format) { st.busy--; r.statusCode = 400; return r.end('{"error":{"message":"response_format is not supported"}}'); }
+    if (!st.opensHeic && pics.some(c => c.image_url.url.startsWith('data:image/heic'))) { st.busy--; r.statusCode = 400; return r.end('{"error":{"message":"the image could not be read: not a format this server decodes"}}'); }
     if (st.asked.length === st.signOutAt) st.signedIn = false;
     const s = x => r.write('data: ' + JSON.stringify({ choices:[x] }) + '\n\n');
     for (const w of 'Comparing the faces in each photo. Photo 1 has open eyes and good focus.'.split(' ')) { s({ delta:{ reasoning_content:w + ' ' } }); await sleep(st.slow || 1); }
@@ -122,6 +124,8 @@ const TESTS = {
     for (const m of ['POST', 'PUT', 'PATCH']) ck('refused: ' + m, (await req(m, TOOL + '/trash', { ...GOOD, 'X-Asset-Ids':ONE })).code >= 400);
     ck('refused: another path', (await req('DELETE', TOOL + '/api/assets', { ...GOOD, 'X-Asset-Ids':ONE })).code >= 400);
     ck('none of these reached Immich', st.calls.length, 0); ck('one photo in all', st.gone.size, n);
+    const o = TOOL + '/original/' + uid(1); st.calls.length = 0; ck('an original: download', [(await req('GET', o, GOOD)).code, st.calls.map(c => c.m + ' ' + c.p)], [200, ['GET /api/assets/' + uid(1) + '/original']]); ck('not without signing in', (await req('GET', o)).code, 401); st.calls.length = 0;
+    for (const m of ['PUT', 'DELETE', 'POST', 'PATCH']) ck('original, refused: ' + m, (await req(m, o, GOOD)).code >= 400); for (const p of ['/original/x', '/original/' + uid(1) + '/metadata', '/original/', '/original/' + uid(1) + '%2f..%2f..%2falbums']) ck('refused: ' + p.slice(0, 22), (await req('GET', TOOL + p, GOOD)).code >= 400); ck('and none of it reached Immich', st.calls.length, 0);
     ck('no file outside web/', (await req('GET', TOOL + '/..%2fcleaner.caddy', GOOD)).text.includes('handle_path'), false);
     for (const f of ['cleaner.caddy', 'LOCAL.md', '.git/config', '.env', '..%2f.git/config', '%2e%2e%2fLOCAL.md', '..%5cLOCAL.md']) { const x = await req('GET', `${TOOL}/${f}`, GOOD); ck('not served: ' + f, x.code >= 400 || x.text === '<title>Immich</title>'); }
     ck('Immich itself is untouched', (await req('GET', '/photos')).text, '<title>Immich</title>');
@@ -235,9 +239,10 @@ const TESTS = {
   }],
   'photo size': [{}, async ({ st, page, open, find, model, until, ck }) => {
     const size = async v => { await page.click('#openOptions'); await page.selectOption('#detail', v); await page.click('#saveOptions'); st.asked.length = 0; await page.evaluate('void run(S.sets[0])'); await until('S.running'); await until('!S.running'); return st.asked[0].sizes; };
-    await open(); await model(); await until('S.model'); await find(); st.heic.add(uid(2));
+    st.heic.add(uid(2)); await open(); await model(); await until('S.model'); await find();
     ck('1024', (await size('1024'))[0], [1024, 768]); ck('1440 never enlarges the preview', (await size('1440'))[0], [1280, 960]); ck('no message about size', await page.locator('.toast').count(), 0);
-    ck('original, up to what the model reads; preview where there is none', await size('original'), [[2069, 1551], [1280, 960], [2069, 1551]]); ck('says so', /1 photo went at preview size/.test(await page.innerText('#toasts')));
+    st.opensHeic = true; ck('original: up to what the model reads, and HEIC untouched', await size('original'), [[2069, 1551], 'HEIC of ' + uid(2), [2069, 1551]]); ck('asked once', st.asked.length, 1); ck('nothing to say', await page.locator('.toast').count(), 0);
+    st.opensHeic = false; await size('original'); ck('refused: once more, with the preview', st.asked.map(a => a.sizes[1]), ['HEIC of ' + uid(2), [1280, 960]]); ck('and says so', /didn’t take HEIC/.test(await page.innerText('#toasts'))); ck('picked all the same', await page.evaluate('aiPicked(S.sets[0])'));
   }],
   'the AI is kept busy': [{ slow:110, photoWait:200 }, async ({ st, page, open, find, model, until, ck }) => {
     await open(); await model(); await until('S.model'); await find(); st.calls.length = 0; await page.click('#start'); await until('S.running'); await until('!S.running', 30000);

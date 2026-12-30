@@ -37,6 +37,16 @@ handle_path /tools/cleaner/* {
 		}
 	}
 
+	# Originals, for models that open formats a browser can't. Download only: the page can't reach Immich's own address for them.
+	@original {
+		method GET
+		path_regexp original ^/original/([0-9a-f-]{36})$
+	}
+	handle @original {
+		rewrite * /api/assets/{http.regexp.original.1}/original
+		reverse_proxy {args[0]}
+	}
+
 	root * {args[1]}/web
 	file_server
 }
