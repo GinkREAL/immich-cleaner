@@ -73,7 +73,10 @@ class PhotoSet {
 }
 const allKept = set => Object.fromEntries(set.photos.map(p => [p.id, { keep:true, why:'' }]));
 const aiPicked = set => !!set.ai && !set.hand;
-const aiMissing = set => !set.final && !aiPicked(set) && !(S.mode === 'ai' && set.hand);
+const unasked = set => !set.final && !aiPicked(set) && !(S.mode === 'ai' && set.hand);
+const most = () => Math.max(0, parseInt($('maxKeep').value, 10) || 0);
+const skipped = set => S.mode !== 'me' && $('small').value === 'skip' && set.photos.length <= most() && !set.busy && unasked(set);      // you can still ask for one of these by itself
+const aiMissing = set => unasked(set) && !skipped(set);
 const aiSays = (set, p) => { const m = aiPicked(set) && set.ai[p.id]; return m ? { keep:m.mine ? !m.keep : m.keep, why:m.why } : null; };      // before you changed anything
 const blind = () => S.mode === 'both' && !S.compare;      // the AI's picks stay hidden, so that yours are your own
 const differ = set => set.me && aiPicked(set) && !set.final ? set.photos.filter(p => set.me[p.id].keep !== aiSays(set, p).keep) : [];
@@ -166,7 +169,7 @@ function saveChoices() {
   if (!ok && !S.full) toast('This browser’s storage is full, so your picks are not being saved. They are lost when you close this page.', { bad:true });
   S.full = !ok;
 }
-const OPTIONS = ['how', 'gap', 'alike', 'llm', 'effort', 'detail', 'atOnce', 'maxKeep', 'criteria'];
+const OPTIONS = ['how', 'gap', 'alike', 'llm', 'effort', 'detail', 'atOnce', 'maxKeep', 'small', 'criteria'];
 function saveOptions() { store.write('options', { ...Object.fromEntries(OPTIONS.map(k => [k, $(k).value])), ...S.last, album:S.pick, range:S.range, mode:S.mode, wipe:S.wipe }); }
 
 /* ---------- start-up ---------- */
@@ -502,7 +505,7 @@ function keepFavorites(photos, marks) {
   return marks;
 }
 async function judge(set, signal, after) {
-  const max = Math.max(0, parseInt($('maxKeep').value, 10) || 0), marks = {};
+  const max = most(), marks = {};
   let pool = set.photos, sure = true; const doubts = [];
   for (;;) {
     const parts = partsOf(pool), next = [];
@@ -562,7 +565,7 @@ const ready = s => !blind() && s.status === 'done' && out(s).length > 0 && kept(
 const problem = s => s.error || (S.mode !== 'me' && !s.final && s.aiError) || '';
 const unsure = s => !s.sure && aiPicked(s) && !s.final && (S.mode === 'ai' || S.compare);
 const FILTERS = {
-  all:['All', () => true], waiting:['Not picked yet', s => s.status === 'waiting' || s.status === 'running'], ready:['Ready to trash', ready], differ:['You differ', s => S.compare && differ(s).length > 0],
+  all:['All', () => true], waiting:['Not picked yet', s => (s.status === 'waiting' && !(S.mode === 'ai' && skipped(s))) || s.status === 'running'], skipped:['Skipped', skipped], ready:['Ready to trash', ready], differ:['You differ', s => S.compare && differ(s).length > 0],
   look:['Worth a look', s => !!problem(s) || unsure(s) || (s.status === 'done' && !kept(s).length)], clean:['Keeping all', s => s.status === 'done' && !out(s).length], trashed:['Trashed', s => s.status === 'trashed'],
 };
 function tile(set, p, i) {
@@ -584,8 +587,8 @@ function tile(set, p, i) {
 }
 function card(set) {
   const n = S.sets.indexOf(set) + 1, r = out(set).length, k = kept(set).length, { status } = set, free = status !== 'trashed' && status !== 'running', d = differ(set).length, picked = aiPicked(set);
-  const facts = [{ waiting:S.mode === 'ai' ? 'Not picked yet' : 'You haven’t picked yet', running:'The AI is looking…', error:'', trashed:`${plural(r, 'photo')} moved to trash`, done:r ? `Keep ${k}, trash ${r}` : 'Keeping all' }[status]];
-  if (S.mode === 'both' && !set.final) facts.push(set.busy ? 'The AI is looking…' : !picked ? 'No AI picks yet' : !S.compare ? 'The AI has picked' : !set.me ? '' : d ? `You differ on ${plural(d, 'photo')}` : 'You agree');
+  const facts = [{ waiting:S.mode === 'ai' ? skipped(set) ? `Skipped, no more than ${plural(most(), 'photo')}` : 'Not picked yet' : 'You haven’t picked yet', running:'The AI is looking…', error:'', trashed:`${plural(r, 'photo')} moved to trash`, done:r ? `Keep ${k}, trash ${r}` : 'Keeping all' }[status]];
+  if (S.mode === 'both' && !set.final) facts.push(set.busy ? 'The AI is looking…' : !picked ? skipped(set) ? 'The AI skips this one' : 'No AI picks yet' : !S.compare ? 'The AI has picked' : !set.me ? '' : d ? `You differ on ${plural(d, 'photo')}` : 'You agree');
   const flags = [problem(set), status === 'done' && !k && 'Keep at least one photo', unsure(set) && 'The AI wasn’t sure' + (set.doubt ? ': ' + set.doubt : '. Ask again to hear why')];
   return h('article', { className:'set ' + status, id:'set-' + n },
     h('div', { className:'head' },
@@ -638,14 +641,14 @@ function drawFilters() {
 }
 function drawAll() { drawFilters(); drawList(); drawStatus(); }
 function drawStatus() {
-  const all = S.sets, N = plural(all.length, 'set'), done = all.filter(s => s.status === 'done' || s.status === 'trashed'), todo = all.filter(aiMissing), go = all.filter(ready), pct = all.length ? Math.round(done.length / all.length * 100) : 0;
+  const all = S.sets, skips = all.filter(skipped).length, toDo = all.length - (S.mode === 'ai' ? skips : 0), N = plural(all.length, 'set'), done = all.filter(s => s.status === 'done' || s.status === 'trashed'), todo = all.filter(aiMissing), go = all.filter(ready), pct = toDo ? Math.round(done.length / toDo * 100) : 0;
   $('title').textContent = 'Similar photos' + (all.length ? ` (${all.length.toLocaleString()})` : '');
   $('run').hidden = !all.length && !S.undo.length; $('actions').hidden = $('bar').hidden = !all.length; $('sets').inert = S.finding || S.trashing; $('modes').disabled = S.finding || S.running || S.trashing;
   $('bar').firstElementChild.style.width = pct + '%'; $('bar').setAttribute('aria-valuenow', pct);
   const n = go.reduce((t, s) => t + out(s).length, 0), bytes = go.reduce((t, s) => t + out(s).reduce((a, p) => a + p.bytes, 0), 0);
   const recent = S.times.slice(-15), each = recent.reduce((a, b) => a + b, 0) / recent.length, left = todo.reduce((t, s) => t + s.photos.length, 0) * each;
   const apart = all.filter(s => differ(s).length), both = S.mode === 'both';
-  $('counts').replaceChildren(...[!all.length ? 'Your last change can still be undone' : both ? `You: ${done.length} of ${N}` : `${done.length} of ${N} picked`, both && all.length && `AI: ${all.filter(aiPicked).length} of ${N}`,
+  $('counts').replaceChildren(...[!all.length ? 'Your last change can still be undone' : both ? `You: ${done.length} of ${N}` : `${done.length} of ${plural(toDo, 'set')} picked`, both && all.length && `AI: ${all.filter(aiPicked).length} of ${plural(all.length - skips, 'set')}`, skips && `${skips.toLocaleString()} skipped`,
     S.compare && (apart.length ? `You differ on ${plural(apart.reduce((t, s) => t + differ(s).length, 0), 'photo')} in ${plural(apart.length, 'set')}` : all.some(s => s.me && aiPicked(s)) && 'You agree on everything you both picked'),
     n && `${plural(n, 'photo')} to trash${bytes ? `, ${megabytes(bytes)}` : ''}`, S.running && recent.length && todo.length && `AI: about ${clock(left)} left`].filter(Boolean).map(t => h('span', {}, t)));
   if (S.running) document.title = `${all.length - todo.length}/${all.length} Similar photos`;
